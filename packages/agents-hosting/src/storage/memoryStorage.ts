@@ -413,6 +413,15 @@ export class MemoryStorageV2 extends StorageV2 {
   }
 }
 
+/** Shares the built-in legacy store's data and versions with a V2 view. */
+export function asMemoryStorageV2 (storage: Storage): MemoryStorageV2 | undefined {
+  if (storage instanceof MemoryStorage && Object.getPrototypeOf(storage) === MemoryStorage.prototype) {
+    return new MemoryStorageV2(storage.state.memory)
+  }
+
+  return undefined
+}
+
 function getNextETag (memory: { [key: string]: string }): number {
   return Object.values(memory).reduce((next, item) => {
     try {

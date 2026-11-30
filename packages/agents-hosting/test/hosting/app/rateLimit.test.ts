@@ -639,55 +639,84 @@ describe('AgentApplication rate limiting', () => {
     assert.equal(await app.runInternal(new TurnContext(new TestAdapter(), createTestActivity())), false)
   })
 
-  it('should handle an existing versionless V2 counter without writing it', async () => {
-    const key = 'rateLimit:0:user-1'
-    const counter = { count: 1, resetAt: Date.now() + 60_000 }
-    const cases = [
-      { limit: 2, storageErrorBehavior: undefined, allowed: false },
-      { limit: 2, storageErrorBehavior: 'allow', allowed: true },
-      { limit: 2, storageErrorBehavior: 'throw', allowed: false },
-      { limit: 1, storageErrorBehavior: 'allow', allowed: false }
-    ] as const
+  it('should enforce rate limits on new and expired versionless V2 counters', async (t) => {
+    const clock = sinon.useFakeTimers()
+    t.after(() => clock.restore())
 
-    for (const { limit, storageErrorBehavior, allowed } of cases) {
-      const storage = new MemoryStorageV2({ [key]: JSON.stringify(counter) })
-      const writes = sinon.stub(storage, 'write').resolves({})
-      let called = 0
-      const createApp = () => {
-        const app = new AgentApplication({
-          rateLimit: [{
-            scope: context => context.activity.from?.id,
-            limit,
-            windowMs: 60_000,
-            maxStorageRetries: 0,
-            storageErrorBehavior,
-            storage
-          }]
-        })
-        app.onActivity(ActivityTypes.Message, async () => {
-          called++
-        })
+    const storageErrorBehaviors: Array<'throw' | undefined> = [undefined, 'throw']
+    for (const storageErrorBehavior of storageErrorBehaviors) {
+      const storage = new class extends MemoryStorageV2 {
+        override async read<T extends object> (keys: string[]) {
+          const results = await super.read<T>(keys)
 
-        return app
-      }
-      const turns = [createApp(), createApp()].map(async app => {
-        const context = new TurnContext(new TestAdapter(), createTestActivity())
-        return await app.runInternal(context)
+          return Object.fromEntries(
+            Object.entries(results).map(([key, { version: _version, ...result }]) => [key, result])
+          )
+        }
+      }()
+      const existingKey = 'rateLimit:0:user-2'
+      await storage.write({ [existingKey]: { count: 2, resetAt: Date.now() - 1 } })
+      const app = new AgentApplication({
+        rateLimit: [{
+          scope: context => context.activity.from?.id,
+          limit: 2,
+          windowMs: 1000,
+          storageErrorBehavior,
+          storage
+        }]
       })
+      app.onActivity(ActivityTypes.Message, async () => {})
 
-      if (storageErrorBehavior === 'throw') {
-        await Promise.all(turns.map(async turn => {
-          await assert.rejects(turn, /did not return a version for existing rate limit counter/)
-        }))
-      } else {
-        assert.deepEqual(await Promise.all(turns), [allowed, allowed])
+      for (const userId of ['user-1', 'user-2']) {
+        const runTurn = () => {
+          const activity = createTestActivity()
+          activity.from!.id = userId
+
+          return app.runInternal(new TurnContext(new TestAdapter(), activity))
+        }
+
+        assert.equal(await runTurn(), true)
+        const concurrentTurns = await Promise.all([runTurn(), runTurn()])
+        assert.equal(concurrentTurns.filter(Boolean).length, 1)
+        assert.equal(await runTurn(), false)
       }
 
-      assert.equal(called, allowed ? 2 : 0)
-      assert.equal(writes.callCount, 0)
-      const stored = await storage.read([key])
-      assert.deepEqual(stored[key].value, counter)
-      assert.equal(stored[key].version, undefined)
+      const stored = await storage.read<{ count: number, resetAt: number }>([existingKey])
+      assert.deepEqual(stored[existingKey].value, { count: 2, resetAt: Date.now() + 1000 })
+      await clock.tickAsync(1000)
+      assert.equal((await storage.read([existingKey]))[existingKey].status, StorageOperationStatus.NotFound)
+    }
+  })
+
+  it('should expire rate-limit counters in configured legacy memory storage', async (t) => {
+    const clock = sinon.useFakeTimers()
+    t.after(() => clock.restore())
+
+    for (const useRuleStorage of [false, true]) {
+      const backing: Record<string, string> = {}
+      const storage = new MemoryStorage(backing)
+      const key = 'rateLimit:0:user-1'
+      await storage.write({
+        persistent: { value: 'keep' },
+        [key]: { count: 1, resetAt: Date.now() + 1000 }
+      })
+      const app = new AgentApplication({
+        storage: useRuleStorage ? undefined : storage,
+        rateLimit: [{
+          scope: context => context.activity.from?.id,
+          limit: 2,
+          windowMs: 1000,
+          storage: useRuleStorage ? storage : undefined
+        }]
+      })
+      app.onActivity(ActivityTypes.Message, async () => {})
+      const runTurn = () => app.runInternal(new TurnContext(new TestAdapter(), createTestActivity()))
+
+      assert.equal(await runTurn(), true)
+      assert.equal(await runTurn(), false)
+      assert.equal(JSON.parse(backing[key]).count, 2)
+      await clock.tickAsync(1000)
+      assert.deepEqual(Object.keys(backing), ['persistent'])
     }
   })
 
