@@ -16,6 +16,7 @@ import {
   StorageV2,
   StorageWriteMode,
   StorageWriteOptions,
+  StorageWriteResults,
   StoreItem,
 } from '../storage'
 import {
@@ -258,6 +259,7 @@ export interface RateLimitRule {
    * app-local memory storage. Use durable storage when limits must survive
    * restarts. Limits shared across application instances require a shared
    * {@link StorageV2} provider with conditional writes.
+   * V2 writes include a TTL based on the time remaining in the counter window.
    */
   storage?: StorageProvider
 
@@ -438,10 +440,7 @@ export class AgentApplicationRateLimiter {
 
       for (const pending of writes) {
         try {
-          const results = await pending.storage.write(
-            { [pending.storageKey]: pending.window },
-            pending.options
-          )
+          const results = await this.writeWindow(pending, pending.window, pending.options)
           const status = results?.[pending.storageKey]?.status
           if (
             status === StorageOperationStatus.Conflict ||
@@ -482,7 +481,7 @@ export class AgentApplicationRateLimiter {
   }
 
   private async releaseQuota (write: WindowWrite): Promise<void> {
-    const { rule, storage, storageKey, window, isNativeV2 } = write
+    const { rule, storageKey, window, isNativeV2 } = write
     const maxRetries = rule.maxStorageRetries ?? DEFAULT_MAX_STORAGE_RETRIES
 
     try {
@@ -503,8 +502,9 @@ export class AgentApplicationRateLimiter {
           return
         }
 
-        const results = await storage.write(
-          { [storageKey]: { ...current, count: current.count - 1 } },
+        const results = await this.writeWindow(
+          write,
+          { ...current, count: current.count - 1 },
           expectedVersion === undefined ? undefined : { expectedVersion }
         )
         const status = results[storageKey]?.status
@@ -643,6 +643,21 @@ export class AgentApplicationRateLimiter {
     const value = getStorageReadValue(items, storageKey)
 
     return value === undefined ? undefined : { ...value, eTag: items[storageKey].version }
+  }
+
+  private writeWindow (
+    pending: PendingRuleEvaluation,
+    window: WindowState,
+    options?: StorageWriteOptions
+  ): Promise<StorageWriteResults> {
+    const remainingMs = window.resetAt - Date.now()
+    if (pending.isNativeV2 && Number.isFinite(remainingMs)) {
+      // Writes can be delayed after evaluation. Keep a valid TTL even if the
+      // window just elapsed, and preserve the fixed reset time on updates.
+      options = { ...options, ttl: Math.max(1, remainingMs) / 1000 }
+    }
+
+    return pending.storage.write({ [pending.storageKey]: window }, options)
   }
 
   private createPendingEvaluation (rule: RateLimitRule, ruleIndex: number, key: string): PendingRuleEvaluation {

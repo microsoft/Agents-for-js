@@ -293,6 +293,40 @@ describe('AgentApplication rate limiting', () => {
     }
   })
 
+  it('should reclaim an abandoned counter at its original window expiration', async (t) => {
+    const clock = sinon.useFakeTimers()
+    t.after(() => clock.restore())
+
+    const backing: Record<string, string> = {}
+    const storage = new MemoryStorageV2(backing)
+    const writes = sinon.spy(storage, 'write')
+    const app = new AgentApplication({
+      rateLimit: [{
+        scope: context => context.activity.from?.id,
+        limit: 2,
+        windowMs: 1000,
+        storage
+      }]
+    })
+    app.onActivity(ActivityTypes.Message, async () => {})
+
+    const activity = createTestActivity()
+    const otherActivity = createTestActivity()
+    otherActivity.from!.id = 'user-2'
+    const adapter = new TestAdapter()
+
+    assert.equal(await app.runInternal(new TurnContext(adapter, activity)), true)
+    assert.equal(writes.firstCall.args[1]?.ttl, 1)
+    await clock.tickAsync(500)
+    assert.equal(await app.runInternal(new TurnContext(adapter, activity)), true)
+    assert.equal(writes.secondCall.args[1]?.ttl, 0.5)
+    assert.equal(await app.runInternal(new TurnContext(adapter, otherActivity)), true)
+    assert.deepEqual(Object.keys(backing), ['rateLimit:0:user-1', 'rateLimit:0:user-2'])
+
+    await clock.tickAsync(500)
+    assert.deepEqual(Object.keys(backing), ['rateLimit:0:user-2'])
+  })
+
   it('should report retryAfterMs as time remaining in fixed window', async () => {
     const clock = sinon.useFakeTimers()
     try {
@@ -375,7 +409,10 @@ describe('AgentApplication rate limiting', () => {
     assert.equal(storage.getItem<{ count: number }>('rateLimit:0:user-1')?.count, 1)
   })
 
-  it('should release earlier quota when a later counter conflicts and throttles the turn', async () => {
+  it('should release earlier quota when a later counter conflicts and throttles the turn', async (t) => {
+    const clock = sinon.useFakeTimers()
+    t.after(() => clock.restore())
+
     const conversationKey = 'rateLimit:1:conversation-1'
     const storage = new class extends MemoryStorageV2 {
       override async write<T extends object> (
@@ -384,6 +421,7 @@ describe('AgentApplication rate limiting', () => {
       ) {
         if (Object.hasOwn(changes, conversationKey) && options?.mode === StorageWriteMode.CreateOnly) {
           // Simulate a backend that created the conversation counter after the read.
+          clock.tick(1000)
           await super.write({ [conversationKey]: changes[conversationKey] }, options)
         }
 
@@ -413,6 +451,7 @@ describe('AgentApplication rate limiting', () => {
     })
 
     const reads = sinon.spy(storage, 'read')
+    const writes = sinon.spy(storage, 'write')
     const adapter = new TestAdapter()
     assert.equal(await app.runInternal(new TurnContext(adapter, createTestActivity())), false)
     assert.equal(called, 0)
@@ -422,6 +461,10 @@ describe('AgentApplication rate limiting', () => {
     const counters = await storage.read<{ count: number }>([userKey, conversationKey])
     assert.equal(counters[userKey].value?.count, 0)
     assert.equal(counters[conversationKey].value?.count, 1)
+
+    const rollback = writes.lastCall.args
+    assert.deepEqual(Object.keys(rollback[0]), [userKey])
+    assert.equal(rollback[1]?.ttl, 59)
 
     const nextActivity = createTestActivity()
     nextActivity.conversation = { id: 'conversation-2' }
