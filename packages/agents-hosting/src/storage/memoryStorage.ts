@@ -413,13 +413,28 @@ export class MemoryStorageV2 extends StorageV2 {
   }
 }
 
-/** Shares the built-in legacy store's data and versions with a V2 view. */
+const memoryStorageViews = new WeakMap<MemoryStorage, MemoryStorageV2>()
+const { read, write, delete: deleteItem } = MemoryStorage.prototype
+
+/** Shares the unmodified legacy store's data and versions with a V2 view. */
 export function asMemoryStorageV2 (storage: Storage): MemoryStorageV2 | undefined {
-  if (storage instanceof MemoryStorage && Object.getPrototypeOf(storage) === MemoryStorage.prototype) {
-    return new MemoryStorageV2(storage.state.memory)
+  if (
+    !(storage instanceof MemoryStorage) ||
+    Object.getPrototypeOf(storage) !== MemoryStorage.prototype ||
+    storage.read !== read ||
+    storage.write !== write ||
+    storage.delete !== deleteItem
+  ) {
+    return undefined
   }
 
-  return undefined
+  let view = memoryStorageViews.get(storage)
+  if (!view) {
+    view = new MemoryStorageV2(storage.state.memory)
+    memoryStorageViews.set(storage, view)
+  }
+
+  return view
 }
 
 function getNextETag (memory: { [key: string]: string }): number {

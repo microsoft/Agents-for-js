@@ -260,8 +260,8 @@ export interface RateLimitRule {
    * restarts. Limits shared across application instances require a shared
    * {@link StorageV2} provider that returns versions and supports conditional
    * writes. Updates to versionless counters are serialized within one limiter.
-   * V2 writes and writes to the built-in legacy memory store include a TTL
-   * based on the time remaining in the counter window.
+   * V2 writes and writes to an unmodified built-in legacy memory store include
+   * a TTL based on the time remaining in the counter window.
    */
   storage?: StorageProvider
 
@@ -305,6 +305,7 @@ interface RateLimitStorage {
 }
 
 interface PendingRuleEvaluation extends RateLimitStorage {
+  provider: StorageProvider
   rule: RateLimitRule
   ruleIndex: number
   storageKey: string
@@ -318,8 +319,8 @@ interface WindowWrite extends PendingRuleEvaluation {
 
 export class AgentApplicationRateLimiter {
   private readonly fallbackStorage = new MemoryStorageV2()
-  private readonly storageAdapters = new WeakMap<Storage, RateLimitStorage>()
-  private readonly storageIds = new WeakMap<StorageV2, number>()
+  private readonly storageAdapters = new WeakMap<Storage, StorageV2>()
+  private readonly storageIds = new WeakMap<StorageProvider, number>()
   private readonly locks = new Map<string, Promise<void>>()
   private nextStorageId = 1
 
@@ -364,7 +365,7 @@ export class AgentApplicationRateLimiter {
 
     if (pendingEvaluations.length > 0) {
       return await this.withLocks(
-        pendingEvaluations.map(pending => this.getLockKey(pending.storage, pending.storageKey)),
+        pendingEvaluations.map(pending => this.getLockKey(pending)),
         async () => {
           const committed = new Map<string, WindowWrite>()
           let allowed = false
@@ -404,7 +405,7 @@ export class AgentApplicationRateLimiter {
       let retry = false
 
       for (const pending of pendingEvaluations) {
-        if (committed.has(this.getLockKey(pending.storage, pending.storageKey))) {
+        if (committed.has(this.getLockKey(pending))) {
           continue
         }
 
@@ -459,7 +460,7 @@ export class AgentApplicationRateLimiter {
           }
 
           assertStorageWriteSucceeded(results, [pending.storageKey])
-          committed.set(this.getLockKey(pending.storage, pending.storageKey), pending)
+          committed.set(this.getLockKey(pending), pending)
         } catch (err) {
           if (storageRetries >= (pending.rule.maxStorageRetries ?? DEFAULT_MAX_STORAGE_RETRIES)) {
             const decision = this.handleStorageError(pending.rule, {
@@ -661,19 +662,22 @@ export class AgentApplicationRateLimiter {
       : this.getStorageAdapter(provider)
     const storageKey = `rateLimit:${ruleIndex}:${key}`
 
-    return { rule, ruleIndex, ...resolved, storageKey, key }
+    return { provider, rule, ruleIndex, ...resolved, storageKey, key }
   }
 
   private getStorageAdapter (storage: Storage): RateLimitStorage {
-    const existing = this.storageAdapters.get(storage)
-    if (existing) {
-      return existing
+    const memory = asMemoryStorageV2(storage)
+    if (memory) {
+      return { storage: memory, isNativeV2: true }
     }
 
-    const memory = asMemoryStorageV2(storage)
-    const adapter = { storage: memory ?? asStorageV2(storage), isNativeV2: memory !== undefined }
-    this.storageAdapters.set(storage, adapter)
-    return adapter
+    let adapter = this.storageAdapters.get(storage)
+    if (!adapter) {
+      adapter = asStorageV2(storage)
+      this.storageAdapters.set(storage, adapter)
+    }
+
+    return { storage: adapter, isNativeV2: false }
   }
 
   private async withLocks<T> (lockKeys: string[], action: () => Promise<T>): Promise<T> {
@@ -712,11 +716,11 @@ export class AgentApplicationRateLimiter {
     }
   }
 
-  private getLockKey (storage: StorageV2, storageKey: string): string {
-    return `${this.getStorageId(storage)}:${storageKey}`
+  private getLockKey ({ provider, storageKey }: PendingRuleEvaluation): string {
+    return `${this.getStorageId(provider)}:${storageKey}`
   }
 
-  private getStorageId (storage: StorageV2): number {
+  private getStorageId (storage: StorageProvider): number {
     const existing = this.storageIds.get(storage)
     if (existing) {
       return existing

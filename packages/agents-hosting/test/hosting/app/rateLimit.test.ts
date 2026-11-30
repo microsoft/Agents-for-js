@@ -720,6 +720,35 @@ describe('AgentApplication rate limiting', () => {
     }
   })
 
+  it('should honor legacy memory storage wrappers even after resolving the V2 view', async () => {
+    const methods: Array<'read' | 'write'> = ['read', 'write']
+    for (const method of methods) {
+      const storage = new MemoryStorage()
+      const app = new AgentApplication({
+        storage,
+        rateLimit: [{
+          scope: context => context.activity.from?.id,
+          limit: 2,
+          windowMs: 60_000
+        }]
+      })
+      app.onActivity(ActivityTypes.Message, async () => {})
+      const runTurn = () => app.runInternal(new TurnContext(new TestAdapter(), createTestActivity()))
+
+      if (method === 'write') {
+        assert.equal(await runTurn(), true)
+      }
+
+      const wrapped = sinon.spy(storage, method)
+      assert.equal(await runTurn(), true)
+      const keys = wrapped.getCalls().flatMap(({ args: [input] }) => (
+        Array.isArray(input) ? input : Object.keys(input)
+      ))
+
+      assert.ok(keys.includes('rateLimit:0:user-1'), `Expected the wrapped ${method} to see the counter`)
+    }
+  })
+
   it('should prefer rule storage over application storage', async () => {
     const appStorage = new RecordingStorage()
     const ruleStorage = new RecordingStorage()
