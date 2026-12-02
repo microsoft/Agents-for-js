@@ -4,7 +4,6 @@
 import { SpanNames, trace } from '@microsoft/agents-telemetry'
 import { HostingMetrics } from './metrics'
 import { Activity, ConversationReference } from '@microsoft/agents-activity'
-import { HandlerStorage } from '../app/auth/handlerStorage'
 import type { StorageProvider } from '../storage'
 import { asStorageV2 } from '../storage/storageCompatibility'
 
@@ -815,13 +814,26 @@ export const AuthorizationTraceDefinitions = {
       connectionName: '',
     },
     actions: ({ span }) => ({
-      async link (storage: HandlerStorage<any>) {
-        const active = await storage.read()
-        if (!active) {
-          return
-        }
+      link (previous: unknown) {
+        try {
+          if (!span.isRecording()) {
+            return
+          }
 
-        await storage.write(link(span, active))
+          const current = getSpanLink(span.spanContext())
+          if (!current) {
+            return
+          }
+
+          const previousContext = getSpanLink(previous)
+          if (previousContext) {
+            span.addLink({ context: previousContext })
+          }
+
+          return current
+        } catch {
+          // Trace linking is best effort and must not interrupt sign-in.
+        }
       }
     }),
     end ({ span, record }) {
@@ -1018,6 +1030,20 @@ export const UserTokenClientTraceDefinitions = {
       HostingMetrics.userTokenClientRequestDuration.record(duration, attributes)
     }
   }),
+}
+
+type SpanLink = { traceId: string, spanId: string, traceFlags: number }
+
+function getSpanLink (value: unknown): SpanLink | undefined {
+  const { traceId, spanId, traceFlags } = (value ?? {}) as Partial<SpanLink>
+  if (
+    typeof traceId === 'string' && /^[0-9a-f]{32}$/i.test(traceId) && traceId !== '0'.repeat(32) &&
+    typeof spanId === 'string' && /^[0-9a-f]{16}$/i.test(spanId) && spanId !== '0'.repeat(16) &&
+    typeof traceFlags === 'number'
+  ) {
+    // Persist only the serializable fields used to link the next turn.
+    return { traceId, spanId, traceFlags }
+  }
 }
 
 /**
