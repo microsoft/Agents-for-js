@@ -306,13 +306,15 @@ describe('Application', () => {
       assert.equal(handler.firstCall.args[0].activity.text, '/yo')
     })
 
-    it('retains an unmatched selection through dispatch', async () => {
+    it('retains an unmatched selection and reads only the sign-in session', async () => {
+      const read = sinon.spy(storage, 'read')
       const selector = sinon.spy(async () => false)
       const handler = sinon.stub().resolves()
       app.onMessage(selector, handler)
       assert.equal(await app.runInternal(new TurnContext(testAdapter, testActivity)), false)
       sinon.assert.calledOnce(selector)
       sinon.assert.notCalled(handler)
+      sinon.assert.calledOnceWithExactly(read, ['auth/test/test'])
     })
 
     it('withholds a route when its authorization handler is unconfigured', async () => {
@@ -322,6 +324,29 @@ describe('Application', () => {
       assert.equal(await localApp.runInternal(new TurnContext(testAdapter, testActivity)), false)
       sinon.assert.notCalled(handler)
     })
+  })
+
+  it('skips default state reads when no route matches and user authorization is disabled', async () => {
+    const storage = new MemoryStorage()
+    const read = sinon.spy(storage, 'read')
+    const localApp = new AgentApplication({ storage })
+    const handler = sinon.stub().resolves()
+    localApp.onMessage('/other', handler)
+
+    assert.equal(await localApp.runInternal(new TurnContext(testAdapter, testActivity)), false)
+    sinon.assert.notCalled(read)
+    sinon.assert.notCalled(handler)
+  })
+
+  it('loads custom state before selecting a route when user authorization is disabled', async () => {
+    const storage = new MemoryStorage()
+    await storage.write({ 'test/test/conversations/test': { destination: 'reports' } })
+    const localApp = new AgentApplication({ storage, turnStateFactory: () => new RoutingState() })
+    const handler = sinon.stub().resolves()
+    localApp.onMessage(async context => context.turnState.get('destination') === 'reports', handler)
+
+    assert.equal(await localApp.runInternal(new TurnContext(testAdapter, testActivity)), true)
+    sinon.assert.calledOnce(handler)
   })
 
   it('should preserve configured agent name on options', () => {

@@ -803,10 +803,10 @@ export class AgentApplication<TState extends TurnState> {
 
       if (!selection) {
         this.normalizeMessage(context.activity)
+        if (this._options.turnStateFactory !== createDefaultTurnState) {
+          loadedState ??= await this.loadTurnState(context)
+        }
       }
-
-      const { storage } = this._options
-      const state = loadedState ?? await this.loadTurnState(context)
 
       const route = selection ? selection.route : await this.getRoute(context)
 
@@ -821,6 +821,8 @@ export class AgentApplication<TState extends TurnState> {
         return false
       }
 
+      const { storage } = this._options
+      const state = loadedState ?? await this.loadTurnState(context)
       const fileDownloaders = this._options.fileDownloaders
       if (Array.isArray(fileDownloaders) && fileDownloaders.length > 0) {
         await managed.child(AgentApplicationTraceDefinitions.downloadFiles, async ({ record }) => {
