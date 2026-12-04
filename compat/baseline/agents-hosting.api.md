@@ -145,13 +145,7 @@ export interface AdaptiveCardsSearchParams {
 export const adaptiveCardsSearchParamsZodSchema: z.ZodObject<{
     queryText: z.ZodString;
     dataset: z.ZodString;
-}, "strip", z.ZodTypeAny, {
-    queryText: string;
-    dataset: string;
-}, {
-    queryText: string;
-    dataset: string;
-}>;
+}, z.core.$strip>;
 
 // @public
 export const AGENT_RESPONSE_ROUTE_PATH = "/api/agentresponse/v3/conversations/:conversationId/activities/:activityId";
@@ -1040,6 +1034,7 @@ export interface InputFile {
     content: Buffer;
     contentType: string;
     contentUrl?: string;
+    filename?: string;
 }
 
 // @public
@@ -1074,7 +1069,7 @@ export const loadPrevAuthConfigFromEnv: (options?: AuthConfigurationResolutionOp
 
 // @public
 export class M365AttachmentDownloader<TState extends TurnState = TurnState> implements InputFileDownloader<TState> {
-    constructor(stateKey?: string, outboundHostValidator?: OutboundUrlPolicy);
+    constructor(stateKey?: string, outboundHostValidator?: OutboundUrlPolicy, graphBaseUrl?: string);
     downloadAndStoreFiles(context: TurnContext, state: TState): Promise<void>;
     downloadFiles(context: TurnContext): Promise<InputFile[]>;
 }
@@ -1718,7 +1713,7 @@ export interface TranscriptStore extends TranscriptLogger {
 // @public
 export class TurnContext {
     constructor(adapterOrContext: BaseAdapter, request: Activity, identity?: JwtPayload);
-    constructor(adapterOrContext: TurnContext);
+    constructor(adapterOrContext: TurnContext, request?: Activity);
     get activity(): Activity;
     get adapter(): BaseAdapter;
     readonly bufferedReplyActivities: Activity[];
