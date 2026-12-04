@@ -25,78 +25,14 @@ import { CosmosStorageTraceDefinitions } from './observability'
 import { debug } from '@microsoft/agents-telemetry'
 
 const logger = debug('agents:cosmos-storage')
-const maxCachedInitializations = 100
 
 async function ignoreCosmosErrors (operation: Promise<unknown>, ...ignoredCodes: number[]): Promise<void> {
   const ignored = new Set(ignoredCodes)
   try {
     await operation
   } catch (err: any) {
-    if (!ignored.has(err.code)) throw err
-  }
-}
-
-interface CachedTask<T> {
-  promise: Promise<T>;
-  settled: boolean;
-}
-
-/**
- * A utility class to ensure that a specific asynchronous task is executed only once for a given key.
- * @typeParam T The type of the result returned by the asynchronous task.
- */
-class DoOnce<T> {
-  private readonly tasks = new Map<string, CachedTask<T>>()
-
-  constructor (private readonly maxTasks: number) {}
-
-  /**
-   * Waits for the task associated with the given key to complete, or starts the task if it hasn't been started yet.
-   * @param key The unique key identifying the task.
-   * @param fn A function that returns a promise representing the task to execute.
-   * @returns A promise that resolves to the result of the task.
-   */
-  waitFor (key: string, fn: () => Promise<T>): Promise<T> {
-    const existingTask = this.tasks.get(key)
-    if (existingTask) {
-      this.tasks.delete(key)
-      this.tasks.set(key, existingTask)
-      return existingTask.promise
-    }
-
-    const cachedTask: CachedTask<T> = {
-      promise: Promise.resolve().then(fn),
-      settled: false,
-    }
-    this.tasks.set(key, cachedTask)
-    cachedTask.promise.then(() => {
-      if (this.tasks.get(key) === cachedTask) {
-        cachedTask.settled = true
-        this.evictLeastRecentlyUsed()
-      }
-    }, () => {
-      if (this.tasks.get(key) === cachedTask) {
-        this.tasks.delete(key)
-      }
-    })
-    this.evictLeastRecentlyUsed()
-
-    return cachedTask.promise
-  }
-
-  private evictLeastRecentlyUsed (): void {
-    while (this.tasks.size > this.maxTasks) {
-      let evicted = false
-      for (const [key, task] of this.tasks) {
-        if (task.settled) {
-          this.tasks.delete(key)
-          evicted = true
-          break
-        }
-      }
-      if (!evicted) {
-        return
-      }
+    if (!ignored.has(err.code)) {
+      throw err
     }
   }
 }
@@ -105,8 +41,6 @@ interface ContainerInitialization {
   container: Container;
   compatibilityModePartitionKey: boolean;
 }
-
-const _doOnce: DoOnce<ContainerInitialization> = new DoOnce<ContainerInitialization>(maxCachedInitializations)
 
 const maxDepthAllowed = 127
 
@@ -119,8 +53,16 @@ function isNotFoundError (err: unknown): boolean {
 }
 
 class CosmosDbPartitionedStorageInternals {
+  /**
+   * Cosmos DB container used for storage operations after initialization.
+   */
   container!: Container
   private client!: CosmosClient
+  private initializationPromise?: Promise<void>
+
+  /**
+   * Indicates whether the container uses the legacy `/_partitionKey` partition key.
+   */
   compatibilityModePartitionKey = false;
   [key: string]: any;
 
@@ -135,6 +77,7 @@ class CosmosDbPartitionedStorageInternals {
    *
    */
   constructor (
+    /** Options used to connect to and configure Cosmos DB storage. */
     readonly cosmosDbStorageOptions: CosmosDbPartitionedStorageOptions
   ) {
     if (!cosmosDbStorageOptions) {
@@ -150,7 +93,7 @@ class CosmosDbPartitionedStorageInternals {
         Errors.MissingCosmosEndpoint
       )
     }
-    if (!cosmosClientOptions?.key && !cosmosClientOptions?.tokenProvider) {
+    if (!cosmosClientOptions.key && !cosmosClientOptions.tokenProvider && !cosmosClientOptions.aadCredentials) {
       throw ExceptionHelper.generateException(
         ReferenceError,
         Errors.MissingCosmosCredentials
@@ -186,6 +129,13 @@ class CosmosDbPartitionedStorageInternals {
         )
       }
     }
+    let authenticationMode = 'connectionString'
+    if (cosmosClientOptions.aadCredentials) {
+      authenticationMode = 'tokenCredential'
+    } else if (cosmosClientOptions.tokenProvider !== undefined) {
+      authenticationMode = 'tokenProvider'
+    }
+
     logger.info('CosmosDbPartitionedStorage settings loaded', {
       container: {
         id: redactString(cosmosDbStorageOptions.containerId, true),
@@ -193,7 +143,7 @@ class CosmosDbPartitionedStorageInternals {
         throughput: cosmosDbStorageOptions.containerThroughput,
       },
       connection: {
-        mode: cosmosClientOptions.tokenProvider !== undefined ? 'tokenProvider' : 'connectionString',
+        mode: authenticationMode,
         endpoint: redactString(cosmosClientOptions.endpoint),
       },
       partitioning: {
@@ -207,24 +157,26 @@ class CosmosDbPartitionedStorageInternals {
    * Initializes the Cosmos DB container.
    */
   async initialize (): Promise<void> {
-    if (!this.container) {
-      const dbAndContainerKey = JSON.stringify([
-        this.cosmosDbStorageOptions.cosmosClientOptions!.endpoint,
-        this.cosmosDbStorageOptions.databaseId,
-        this.cosmosDbStorageOptions.containerId,
-      ])
-      const initialization = await _doOnce.waitFor(
-        dbAndContainerKey,
-        () => {
-          if (!this.client) {
-            this.client = new CosmosClient(this.cosmosDbStorageOptions.cosmosClientOptions!)
-          }
-          return this.getOrCreateContainer()
-        }
-      )
-      this.container = initialization.container
-      this.compatibilityModePartitionKey = initialization.compatibilityModePartitionKey
+    if (this.container) {
+      return
     }
+
+    // Containers retain their authenticated client. Share initialization only within this instance.
+    if (!this.initializationPromise) {
+      this.initializationPromise = Promise.resolve().then(async () => {
+        if (!this.client) {
+          this.client = new CosmosClient(this.cosmosDbStorageOptions.cosmosClientOptions!)
+        }
+        const initialization = await this.getOrCreateContainer()
+        this.compatibilityModePartitionKey = initialization.compatibilityModePartitionKey
+        this.container = initialization.container
+      }).catch((err: unknown) => {
+        this.initializationPromise = undefined
+        throw err
+      })
+    }
+
+    await this.initializationPromise
   }
 
   private async getOrCreateContainer (): Promise<ContainerInitialization> {
@@ -233,6 +185,12 @@ class CosmosDbPartitionedStorageInternals {
     let compatibilityModePartitionKey = false
 
     try {
+      const clientOptions = this.cosmosDbStorageOptions.cosmosClientOptions!
+      if (clientOptions.aadCredentials && !clientOptions.key && !clientOptions.tokenProvider) {
+        return await this.getExistingContainer()
+      }
+
+      // Keep provisioning behavior for existing key/token-provider and mixed configurations.
       const { database } = await this.client.databases.createIfNotExists({
         id: this.cosmosDbStorageOptions.databaseId
       })
@@ -302,14 +260,68 @@ class CosmosDbPartitionedStorageInternals {
     }
   }
 
+  private async getExistingContainer (): Promise<ContainerInitialization> {
+    // A container-scoped data role cannot read the database or provision resources.
+    const container = this.client
+      .database(this.cosmosDbStorageOptions.databaseId)
+      .container(this.cosmosDbStorageOptions.containerId)
+
+    let paths: string[] | undefined
+    try {
+      const response = await container.read()
+      paths = response.resource?.partitionKey?.paths
+    } catch (err: any) {
+      if (isNotFoundError(err)) {
+        throw ExceptionHelper.generateException(Error, Errors.ExistingContainerNotFound, err, {
+          databaseId: this.cosmosDbStorageOptions.databaseId,
+          containerId: this.cosmosDbStorageOptions.containerId,
+        })
+      }
+      throw err
+    }
+
+    if (paths?.length === 1 && paths[0] === DocumentStoreItem.partitionKeyPath) {
+      return { container, compatibilityModePartitionKey: false }
+    }
+
+    const isLegacyPartitionKey = paths === undefined || (paths.length === 1 && paths[0] === '/_partitionKey')
+    if (this.cosmosDbStorageOptions.compatibilityMode && isLegacyPartitionKey) {
+      return { container, compatibilityModePartitionKey: true }
+    }
+
+    throw ExceptionHelper.generateException(Error, Errors.UnsupportedCustomPartitionKeyPath, undefined, {
+      containerId: this.cosmosDbStorageOptions.containerId,
+      partitionKeyPath: paths?.join(', ') || '(none)',
+    })
+  }
+
+  /**
+   * Gets the partition key used to address a document.
+   *
+   * @param key The escaped document key.
+   * @returns The document key, or `undefined` for legacy compatibility containers.
+   */
   getPartitionKey (key: string) {
     return this.compatibilityModePartitionKey ? undefined : key
   }
 
+  /**
+   * Determines whether a stored item has passed its expiration time.
+   *
+   * @param item The item to inspect.
+   * @returns `true` when the item has expired; otherwise, `false`.
+   */
   isExpired (item: DocumentStoreItem): boolean {
     return item.expiresAt !== undefined && item.expiresAt <= Date.now()
   }
 
+  /**
+   * Checks serialized data for nesting beyond the Cosmos DB limit.
+   *
+   * @param json The data being written.
+   * @param err The serialization or storage error that triggered the check.
+   * @throws When the data exceeds the supported nesting depth.
+   */
   checkForNestingError (json: object, err: Error | Record<'message', string> | string): void {
     const ancestors = new WeakSet<object>()
 
@@ -382,7 +394,9 @@ export class CosmosDbPartitionedStorage extends CosmosDbPartitionedStorageIntern
       if (!keys) {
         throw ExceptionHelper.generateException(ReferenceError, Errors.MissingReadKeys)
       }
-      if (keys.length === 0) return {}
+      if (keys.length === 0) {
+        return {}
+      }
       await this.initialize()
       const storeItems: StoreItems = {}
       await Promise.all(keys.map(async key => {
@@ -395,8 +409,12 @@ export class CosmosDbPartitionedStorage extends CosmosDbPartitionedStorageIntern
             storeItems[item.realId].eTag = item._etag
           }
         } catch (err: any) {
-          if (err.code === 404) return
-          if (err.code === 400) throw ExceptionHelper.generateException(Error, Errors.ContainerReadBadRequest, err)
+          if (err.code === 404) {
+            return
+          }
+          if (err.code === 400) {
+            throw ExceptionHelper.generateException(Error, Errors.ContainerReadBadRequest, err)
+          }
           throw ExceptionHelper.generateException(Error, Errors.ContainerReadError, err)
         }
       }))
@@ -416,7 +434,9 @@ export class CosmosDbPartitionedStorage extends CosmosDbPartitionedStorageIntern
       if (!changes || typeof changes !== 'object' || Array.isArray(changes)) {
         throw ExceptionHelper.generateException(ReferenceError, Errors.MissingWriteChanges)
       }
-      if (Object.keys(changes).length === 0) return
+      if (Object.keys(changes).length === 0) {
+        return
+      }
       await this.initialize()
       await Promise.all(Object.entries(changes).map(async ([key, { eTag, ...change }]) => {
         const document = new DocumentStoreItem({
@@ -452,7 +472,9 @@ export class CosmosDbPartitionedStorage extends CosmosDbPartitionedStorageIntern
         try {
           await this.container.item(escapedKey, this.getPartitionKey(escapedKey)).delete()
         } catch (err: any) {
-          if (err.code !== 404) throw ExceptionHelper.generateException(Error, Errors.DocumentDeleteError, err)
+          if (err.code !== 404) {
+            throw ExceptionHelper.generateException(Error, Errors.DocumentDeleteError, err)
+          }
         }
       }))
     })
@@ -491,7 +513,9 @@ export class CosmosDbPartitionedStorageV2 extends StorageV2 {
     return trace(CosmosStorageTraceDefinitions.read, async ({ record }) => {
       record({ keyCount: keys?.length })
       validateV2Keys(keys)
-      if (keys.length === 0) return {}
+      if (keys.length === 0) {
+        return {}
+      }
       await this.internals.initialize()
       const results: StorageReadResults<T> = {}
       await Promise.all(keys.map(async key => {
@@ -549,7 +573,9 @@ export class CosmosDbPartitionedStorageV2 extends StorageV2 {
       const mode = options?.mode ?? StorageWriteMode.Upsert
       const expiresAt = getStorageWriteExpiry(options)
       validateWriteMode(mode)
-      if (Object.keys(changes).length === 0) return {}
+      if (Object.keys(changes).length === 0) {
+        return {}
+      }
       validateV2ChangeKeys(changes)
       if (Object.values(changes).some(value => value === null || typeof value !== 'object' || Array.isArray(value))) {
         throw ExceptionHelper.generateException(TypeError, Errors.StorageV2ValueRequired)
@@ -624,7 +650,9 @@ export class CosmosDbPartitionedStorageV2 extends StorageV2 {
       record({ keyCount: keys?.length })
       validateExpectedVersion(options?.expectedVersion)
       validateV2Keys(keys)
-      if (keys.length === 0) return {}
+      if (keys.length === 0) {
+        return {}
+      }
       await this.internals.initialize()
       const results: StorageDeleteResults = {}
       await Promise.all(keys.map(async key => {

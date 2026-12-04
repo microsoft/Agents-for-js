@@ -50,9 +50,10 @@
   ],
   "devDependencies": {
     "@microsoft/api-extractor": "7.59.0",
-    "@microsoft/m365agentsplayground": "0.2.23",
+    "@microsoft/m365agentsplayground": "0.2.29",
     "@microsoft/microsoft-graph-client": "3.0.7",
     "@microsoft/microsoft-graph-types": "2.43.1",
+    "@microsoft/teams.api": "2.2.0",
     "@types/debug": "4.1.13",
     "@types/express": "5.0.6",
     "@types/node": "22.20.4",
@@ -66,6 +67,7 @@
     "nerdbank-gitversioning": "3.10.91",
     "npm-run-all": "4.1.5",
     "sinon": "22.1.0",
+    "ts-semver-checks-core": "0.8.0",
     "tsx": "4.23.12",
     "typedoc": "0.28.20",
     "typescript": "npm:@typescript/typescript6@6.0.2",
@@ -80,7 +82,17 @@
     },
     "@rushstack/ts-command-line": {
       "argparse": "2.0.1"
-    }
+    },
+    "minimatch@>=7 <11.0.1": "11.0.1"
+  },
+  "overrideComments": {
+    "@microsoft/teams.common": {
+      "axios": "Pins the Axios version used by Teams common to 1.20.0, completing the dependency update in #1329. Remove when Teams common requires this version or newer without an override."
+    },
+    "@rushstack/ts-command-line": {
+      "argparse": "Uses argparse 2 to remove the vulnerable sprintf-js dependency chain from API Extractor tooling (#1333). Remove when ts-command-line drops argparse 1 and its sprintf-js dependency."
+    },
+    "minimatch@>=7 <11.0.1": "The minimatch override fixes GHSA-g3hv-75wg-m249 in development tools (API Extractor, TypeScript ESLint, and TypeDoc). Their current releases require vulnerable minimatch 10.x. Remove this override when their dependency ranges resolve to a patched version without it."
   },
   "engines": {
     "node": ">=22.0.0"

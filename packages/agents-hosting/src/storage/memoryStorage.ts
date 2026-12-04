@@ -22,17 +22,22 @@ import {
 } from './storage'
 
 const logger = debug('agents:memory-storage')
+const EXPIRATION_SWEEP_INTERVAL_MS = 1000
+// Largest delay Node.js accepts for setTimeout (approx. 24.9 days). Node.js reduces delays above this limit to 1 ms.
+const MAX_TIMER_DELAY_MS = 2_147_483_647
 
 interface MemoryStorageState {
   memory: { [key: string]: string };
   versions: { [key: string]: string };
-  expirations: { [key: string]: number };
+  expirations: Map<string, number>;
+  expirationSweep?: { at: number, timer: NodeJS.Timeout };
   etag: number;
 }
 
 class MemoryStorageInternals {
   private static readonly states = new WeakMap<object, MemoryStorageState>()
 
+  /** The shared values and metadata for this storage instance. */
   readonly state: MemoryStorageState
 
   /**
@@ -41,34 +46,102 @@ class MemoryStorageInternals {
   constructor (memory: { [key: string]: string } = {}) {
     let state = MemoryStorageInternals.states.get(memory)
     if (!state) {
-      state = { memory, versions: {}, expirations: {}, etag: getNextETag(memory) }
+      state = { memory, versions: {}, expirations: new Map(), etag: getNextETag(memory) }
       MemoryStorageInternals.states.set(memory, state)
     }
     this.state = state
   }
 
+  /**
+   * Saves a value and updates its version and expiration metadata.
+   *
+   * @param key The storage key.
+   * @param item The value to store.
+   * @param expiresAt The optional expiration time, expressed as Unix time in milliseconds.
+   * @returns The new version.
+   */
   save (key: string, item: unknown, expiresAt?: number): string {
     const version = (this.state.etag++).toString()
     this.state.memory[key] = JSON.stringify(item)
     this.state.versions[key] = version
-    if (expiresAt === undefined) delete this.state.expirations[key]
-    else this.state.expirations[key] = expiresAt
+    if (expiresAt === undefined) {
+      this.clearExpiration(key)
+    } else {
+      this.state.expirations.set(key, expiresAt)
+      this.scheduleExpirationSweep(expiresAt)
+    }
     return version
   }
 
+  /**
+   * Gets the version associated with a stored value.
+   *
+   * @param key The storage key.
+   * @param value The stored value.
+   * @returns The version, when available.
+   */
   getVersion (key: string, value: StoreItem): string | undefined {
     return this.state.versions[key] ?? value.eTag as string | undefined
   }
 
+  /**
+   * Determines whether a stored value has expired.
+   *
+   * @param key The storage key.
+   * @returns `true` when the value has expired; otherwise, `false`.
+   */
   isExpired (key: string): boolean {
-    const expiresAt = this.state.expirations[key]
+    const expiresAt = this.state.expirations.get(key)
     return expiresAt !== undefined && expiresAt <= Date.now()
   }
 
+  /**
+   * Removes a value and its version and expiration metadata.
+   *
+   * @param key The storage key.
+   */
   remove (key: string): void {
     delete this.state.memory[key]
     delete this.state.versions[key]
-    delete this.state.expirations[key]
+    this.clearExpiration(key)
+  }
+
+  private clearExpiration (key: string): void {
+    const { expirations, expirationSweep } = this.state
+    if (expirations.delete(key) && expirations.size === 0 && expirationSweep) {
+      clearTimeout(expirationSweep.timer)
+      this.state.expirationSweep = undefined
+    }
+  }
+
+  private scheduleExpirationSweep (expiresAt: number): void {
+    // Group nearby expirations so one sweep can reclaim many keys.
+    const at = Math.ceil(expiresAt / EXPIRATION_SWEEP_INTERVAL_MS) * EXPIRATION_SWEEP_INTERVAL_MS
+    const scheduled = this.state.expirationSweep
+    if (!Number.isFinite(at) || (scheduled && scheduled.at <= at)) {
+      return
+    }
+
+    clearTimeout(scheduled?.timer)
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(1, at - Date.now()))
+    const timer = setTimeout(() => this.sweepExpired(), delay)
+    timer.unref?.()
+    this.state.expirationSweep = { at, timer }
+  }
+
+  private sweepExpired (): void {
+    this.state.expirationSweep = undefined
+    const now = Date.now()
+    let nextExpiry = Infinity
+    for (const [key, expiresAt] of this.state.expirations) {
+      if (expiresAt <= now) {
+        this.remove(key)
+      } else {
+        nextExpiry = Math.min(nextExpiry, expiresAt)
+      }
+    }
+
+    this.scheduleExpirationSweep(nextExpiry)
   }
 }
 
@@ -81,6 +154,11 @@ class MemoryStorageInternals {
 export class MemoryStorage extends MemoryStorageInternals implements Storage {
   private static instance: MemoryStorage
 
+  /**
+   * Creates a legacy in-memory storage provider.
+   *
+   * @param memory Optional backing store to share with another in-memory storage instance.
+   */
   constructor (memory: { [key: string]: string } = {}) {
     super(memory)
   }
@@ -160,8 +238,11 @@ export class MemoryStorage extends MemoryStorageInternals implements Storage {
     })
   }
 
+  /** Returns the process-wide legacy memory storage instance. */
   static getSingleInstance (): MemoryStorage {
-    if (!MemoryStorage.instance) MemoryStorage.instance = new MemoryStorage()
+    if (!MemoryStorage.instance) {
+      MemoryStorage.instance = new MemoryStorage()
+    }
     return MemoryStorage.instance
   }
 }
@@ -231,7 +312,7 @@ export class MemoryStorageV2 extends StorageV2 {
    * Writes items to process-local memory with optional concurrency conditions.
    *
    * @param changes The values to write, keyed by storage key.
-   * @param options Create-only, replace, or expected-version conditions.
+   * @param options Write conditions and an optional time to live.
    * @returns A result for every supplied key, including `conflict` or `conditionNotMet` when a
    * condition cannot be satisfied.
    */
@@ -323,10 +404,37 @@ export class MemoryStorageV2 extends StorageV2 {
     })
   }
 
+  /** Returns the process-wide V2 memory storage instance. */
   static getSingleInstance (): MemoryStorageV2 {
-    if (!MemoryStorageV2.instance) MemoryStorageV2.instance = new MemoryStorageV2()
+    if (!MemoryStorageV2.instance) {
+      MemoryStorageV2.instance = new MemoryStorageV2()
+    }
     return MemoryStorageV2.instance
   }
+}
+
+const memoryStorageViews = new WeakMap<MemoryStorage, MemoryStorageV2>()
+const { read, write, delete: deleteItem } = MemoryStorage.prototype
+
+/** Shares the unmodified legacy store's data and versions with a V2 view. */
+export function asMemoryStorageV2 (storage: Storage): MemoryStorageV2 | undefined {
+  if (
+    !(storage instanceof MemoryStorage) ||
+    Object.getPrototypeOf(storage) !== MemoryStorage.prototype ||
+    storage.read !== read ||
+    storage.write !== write ||
+    storage.delete !== deleteItem
+  ) {
+    return undefined
+  }
+
+  let view = memoryStorageViews.get(storage)
+  if (!view) {
+    view = new MemoryStorageV2(storage.state.memory)
+    memoryStorageViews.set(storage, view)
+  }
+
+  return view
 }
 
 function getNextETag (memory: { [key: string]: string }): number {

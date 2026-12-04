@@ -327,6 +327,7 @@ It can be configured with environment variables:
 ```dotenv
 OutboundHostValidator__Enabled=true
 OutboundHostValidator__IncludeDefaultMicrosoftHosts=true
+OutboundHostValidator__AllowPrivateNetworkAddresses=false
 OutboundHostValidator__Hosts=contoso.com,fabrikam.com
 ```
 
@@ -362,5 +363,60 @@ const agent = new AgentApplication({
 })
 ```
 
-The validator checks the URL supplied to the downloader. Redirects retain native
-`fetch` behavior.
+When enforcement is enabled, URLs must use HTTPS and must not contain userinfo.
+Both attachment downloaders validate the actual download destination and every
+redirect before requesting it. They check all DNS answers and reject private,
+shared (RFC 6598 `100.64.0.0/10`), loopback, link-local, unique-local,
+IPv4-mapped forms of blocked IPv4 addresses, and unspecified addresses by default.
+DNS failures and empty DNS answers also block the download.
+Rejected attachments are skipped with a warning; no request is sent to the
+rejected destination. Warnings use `DEBUG=agents:attachmentDownloader:*` or
+`DEBUG=agents:outboundHostValidator:*` and do not include URL query strings or
+credentials.
+
+To deliberately access an allowlisted private or shared-network attachment destination,
+set `allowPrivateNetworkAddresses: true` (or the equivalent environment variable
+above). This exception does not bypass HTTPS, userinfo checks, or the host
+allowlist. Existing custom `OutboundUrlPolicy` implementations remain supported;
+enabled custom policies are checked at every hop and receive the same HTTPS and
+public-address safeguards, without the built-in private-network exception.
+
+With validation enabled, the generic downloader sends credentials only on the
+first request. It follows up to 50 redirects.
+
+Enforcement remains **disabled by default**. With enforcement disabled, the
+generic downloader uses native `fetch` redirects. Applications already enabling
+validation may need to replace HTTP URLs and explicitly allow intended private
+destinations. The synchronous `isAllowed()` check validates URL/host/literal
+address policy; `isAllowedAsync()` additionally checks DNS answers and is used
+by the attachment downloaders. Adapter service-URL checks remain synchronous.
+
+**Security boundaries:** DNS checks occur before the request, but do not pin the
+connection to a validated address; use network egress controls as additional
+protection against DNS rebinding. Host allowlisting is not credential-audience
+authorization: an allowed Microsoft-hosted domain may contain tenant-controlled
+content.
+
+### Teams and M365 input files
+
+Register `new M365AttachmentDownloader()` in `fileDownloaders` to read file bytes,
+MIME type, and an optional `filename` from the `inputFiles` turn-state collection.
+The downloader checks HTTPS on every request and redirect, including when host
+allowlisting is disabled.
+
+- Signed uploads use `content.downloadUrl` without credentials, including when
+  the activity omits `contentUrl`. An invalid or expired signed URL skips that file.
+- For a pasted Teams image, the Bot attachment URL must be under the inbound
+  service URL before the downloader uses the turn connector's bearer. Image
+  signatures determine the filename and MIME type. Companion HTML supplies a
+  fallback format hint and is omitted from the file collection.
+- For unsigned Teams file metadata, eligible agentic users in personal, group
+  chat, and channel conversations use their configured connection to download
+  the shared item through Graph. The file must be shared with the user, and
+  their Graph token needs file or site access. For sovereign clouds, pass the
+  versioned Graph endpoint as the third constructor argument and allow its
+  download destinations when host validation is enabled.
+
+Pasted-image and Graph requests retain the bearer across same-origin redirects.
+After crossing origins, all remaining hops are anonymous. Other direct M365
+attachment URLs use the connector credential on the first request only.
