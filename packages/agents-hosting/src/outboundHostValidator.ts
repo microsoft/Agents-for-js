@@ -17,10 +17,7 @@ const DEFAULT_MICROSOFT_HOSTS = Object.freeze([
   'smba.trafficmanager.net',
   'teams.microsoft.com',
   'teams.microsoft.us',
-  'graph.microsoft.com',
-  'sharepoint.com',
-  'svc.ms',
-  'blob.core.windows.net'
+  'graph.microsoft.com'
 ])
 
 /** Configuration for the shared outbound-host allowlist. */

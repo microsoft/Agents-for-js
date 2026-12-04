@@ -145,18 +145,6 @@ describe('OutboundHostValidator', () => {
     assertDefaultMicrosoftHostAllowed('https://graph.microsoft.com/v1.0/me')
   })
 
-  it('allows the default SharePoint host', () => {
-    assertDefaultMicrosoftHostAllowed('https://contoso.sharepoint.com/file')
-  })
-
-  it('allows the default svc.ms host', () => {
-    assertDefaultMicrosoftHostAllowed('https://foo.svc.ms/download')
-  })
-
-  it('allows the default Azure Blob Storage host', () => {
-    assertDefaultMicrosoftHostAllowed('https://account.blob.core.windows.net/container/blob')
-  })
-
   it('allows the default Bot Framework host', () => {
     assertDefaultMicrosoftHostAllowed('https://webchat.botframework.com/callback')
   })
