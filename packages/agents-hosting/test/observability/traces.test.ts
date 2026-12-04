@@ -25,7 +25,7 @@ function createSpan () {
   const attributes: Record<string, unknown> = {}
   const events: Array<{ name: string, attributes: Record<string, unknown> }> = []
   const links: Array<{ context: unknown }> = []
-  const context = { traceId: 'trace-id', spanId: 'span-id' }
+  const context = { traceId: '1'.repeat(32), spanId: '2'.repeat(16), traceFlags: 1 }
 
   return {
     attributes,
@@ -42,6 +42,9 @@ function createSpan () {
     },
     addLink (link: { context: unknown }) {
       links.push(link)
+    },
+    isRecording () {
+      return true
     },
     spanContext () {
       return context
@@ -1438,37 +1441,42 @@ describe('trace definitions', () => {
       })
     })
 
-    it('should skip writing a sign-in link when no active authorization exists', async () => {
+    const previousSigninContext = { traceId: '3'.repeat(32), spanId: '4'.repeat(16), traceFlags: 1 }
+
+    it('should return the current sign-in span context and link the previous span', () => {
       const span = createSpan()
-      const storage = {
-        read: sinon.stub().resolves(undefined),
-        write: sinon.stub(),
-      }
       const actions = AuthorizationTraceDefinitions.azureBotSignin.actions!({ span } as any)
 
-      await actions.link(storage as any)
+      assert.deepEqual(actions.link(previousSigninContext), span.spanContext())
+      assert.deepEqual(span.links, [{ context: previousSigninContext }])
+    })
 
-      sinon.assert.calledOnce(storage.read)
-      sinon.assert.notCalled(storage.write)
+    it('should ignore a previously stored all-zero context', () => {
+      const span = createSpan()
+      const actions = AuthorizationTraceDefinitions.azureBotSignin.actions!({ span } as any)
+      const invalidContext = { traceId: '0'.repeat(32), spanId: '0'.repeat(16), traceFlags: 0 }
+
+      assert.deepEqual(actions.link(invalidContext), span.spanContext())
       assert.deepEqual(span.links, [])
     })
 
-    it('should persist a sign-in link when an active authorization exists', async () => {
+    it('should skip sign-in linking for a non-recording span', () => {
       const span = createSpan()
-      const parentContext = { traceId: 'parent-trace-id', spanId: 'parent-span-id' }
-      const storage = {
-        read: sinon.stub().resolves({ status: 'pending', __link: parentContext }),
-        write: sinon.stub().resolves(),
-      }
+      sinon.stub(span, 'isRecording').returns(false)
+      const spanContext = sinon.spy(span, 'spanContext')
       const actions = AuthorizationTraceDefinitions.azureBotSignin.actions!({ span } as any)
 
-      await actions.link(storage as any)
+      assert.equal(actions.link(previousSigninContext), undefined)
+      sinon.assert.notCalled(spanContext)
+      assert.deepEqual(span.links, [])
+    })
 
-      assert.deepEqual(span.links, [{ context: parentContext }])
-      sinon.assert.calledOnceWithExactly(storage.write, {
-        status: 'pending',
-        __link: span.spanContext(),
-      })
+    it('should tolerate errors from sign-in span linking', () => {
+      const span = createSpan()
+      sinon.stub(span, 'addLink').throws()
+      const actions = AuthorizationTraceDefinitions.azureBotSignin.actions!({ span } as any)
+
+      assert.equal(actions.link(previousSigninContext), undefined)
     })
 
     it('should use unknown authorization attributes when token values are nullish', () => {
