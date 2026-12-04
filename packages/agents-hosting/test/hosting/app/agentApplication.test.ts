@@ -18,6 +18,7 @@ import { MemoryStorage, MemoryStorageV2, type StorageProvider } from '../../../s
 import { AzureBotAuthorization } from '../../../src/app/auth/handlers'
 import { AuthorizationHandlerStatus } from '../../../src/app/auth/types'
 import { HandlerStorage } from '../../../src/app/auth/handlerStorage'
+import { AuthorizationTraceDefinitions } from '../../../src/observability'
 
 class RecordingTestAdapter extends TestAdapter {
   public readonly sentActivities: Activity[] = []
@@ -94,6 +95,71 @@ describe('Application', () => {
       context.turnState.set(testAdapter.UserTokenClientKey, { getTokenOrSignInResource })
       return context
     }
+
+    it('uses only authorization storage operations when sign-in spans are non-recording', async () => {
+      const sessionKey = 'auth/test/test'
+      const sessionReads = sinon.spy(storage, 'read').withArgs([sessionKey])
+      const sessionWrites = sinon.spy(storage, 'write').withArgs(sinon.match.has(sessionKey))
+      const traceActions = sinon.spy(AuthorizationTraceDefinitions.azureBotSignin, 'actions')
+      const lookup = sinon.stub()
+      lookup.onFirstCall().resolves({ signInResource: { signInLink: 'https://example.test/signin' } })
+      lookup.onSecondCall().resolves({ tokenResponse: { token: 'graph-token' } })
+      const handler = sinon.stub().resolves()
+      app.onMessage('/graph', handler, ['graph'])
+
+      assert.equal(await app.runInternal(commandContext('/graph', lookup)), false)
+      assert.equal(traceActions.firstCall.args[0].span.isRecording(), false)
+      sinon.assert.calledOnce(sessionReads)
+      sinon.assert.calledOnce(sessionWrites)
+      assert.equal(sessionWrites.firstCall.args[0][sessionKey].__link, undefined)
+      sinon.assert.notCalled(handler)
+
+      assert.equal(await app.runInternal(commandContext('123456', lookup)), true)
+      assert.equal(traceActions.secondCall.args[0].span.isRecording(), false)
+      sinon.assert.calledTwice(sessionReads)
+      sinon.assert.calledOnce(sessionWrites)
+      sinon.assert.calledOnce(handler)
+    })
+
+    it('advances the stored span context across pending sign-in turns without extra storage operations', async () => {
+      const sessionKey = 'auth/test/test'
+      const readStorage = storage.read.bind(storage)
+      const sessionReads = sinon.spy(storage, 'read').withArgs([sessionKey])
+      const sessionWrites = sinon.spy(storage, 'write').withArgs(sinon.match.has(sessionKey))
+      const spanContexts = [
+        { traceId: '1'.repeat(32), spanId: '2'.repeat(16), traceFlags: 1 },
+        { traceId: '3'.repeat(32), spanId: '4'.repeat(16), traceFlags: 1 }
+      ]
+      const signInTrace = AuthorizationTraceDefinitions.azureBotSignin
+      const createActions = signInTrace.actions!
+      const addLink = sinon.stub().returnsThis()
+      const traceActions = sinon.stub(signInTrace, 'actions')
+      traceActions.callsFake(({ span }) => {
+        sinon.stub(span, 'isRecording').returns(true)
+        sinon.stub(span, 'spanContext').returns(spanContexts[traceActions.callCount - 1])
+        sinon.stub(span, 'addLink').callsFake(addLink)
+        return createActions({ span })
+      })
+      const lookup = sinon.stub().resolves({ signInResource: { signInLink: 'https://example.test/signin' } })
+      const handler = sinon.stub().resolves()
+      app.onMessage('/graph', handler, ['graph'])
+
+      assert.equal(await app.runInternal(commandContext('/graph', lookup)), false)
+      sinon.assert.calledOnce(sessionReads)
+      sinon.assert.calledOnce(sessionWrites)
+      sinon.assert.notCalled(addLink)
+      const firstSession = (await readStorage([sessionKey]))[sessionKey]
+      assert.deepEqual(firstSession.__link, spanContexts[0])
+
+      assert.equal(await app.runInternal(commandContext('invalid code', lookup)), false)
+      sinon.assert.calledTwice(sessionReads)
+      sinon.assert.calledTwice(sessionWrites)
+      sinon.assert.calledOnceWithExactly(addLink, { context: spanContexts[0] })
+      sinon.assert.notCalled(handler)
+      const nextSession = (await readStorage([sessionKey]))[sessionKey]
+      assert.equal(nextSession.attemptsLeft, firstSession.attemptsLeft - 1)
+      assert.deepEqual(nextSession.__link, spanContexts[1])
+    })
 
     it('keeps route selection and user tokens local to overlapping turns in one conversation', async () => {
       const started = Promise.withResolvers<void>()
