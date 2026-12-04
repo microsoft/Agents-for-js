@@ -3,10 +3,9 @@
  * Licensed under the MIT License.
  */
 
-import { Activity, ActivityTypes, ExceptionHelper } from '@microsoft/agents-activity'
+import { Activity, ActivityTypes } from '@microsoft/agents-activity'
 import { debug } from '@microsoft/agents-telemetry'
 import { INVOKE_RESPONSE_KEY } from '../activityHandler'
-import { Errors } from '../errorHelper'
 import { InvokeResponse } from '../invoke'
 import {
   MemoryStorageV2,
@@ -16,8 +15,10 @@ import {
   StorageV2,
   StorageWriteMode,
   StorageWriteOptions,
+  StorageWriteResults,
   StoreItem,
 } from '../storage'
+import { asMemoryStorageV2 } from '../storage/memoryStorage'
 import {
   asStorageV2,
   assertStorageWriteSucceeded,
@@ -257,7 +258,10 @@ export interface RateLimitRule {
    * application does not have storage configured, the limiter falls back to
    * app-local memory storage. Use durable storage when limits must survive
    * restarts. Limits shared across application instances require a shared
-   * {@link StorageV2} provider with conditional writes.
+   * {@link StorageV2} provider that returns versions and supports conditional
+   * writes. Updates to versionless counters are serialized within one limiter.
+   * V2 writes and writes to an unmodified built-in legacy memory store include
+   * a TTL based on the time remaining in the counter window.
    */
   storage?: StorageProvider
 
@@ -295,11 +299,15 @@ interface RateLimitDecision {
   rule?: RateLimitRule
 }
 
-interface PendingRuleEvaluation {
-  rule: RateLimitRule
-  ruleIndex: number
+interface RateLimitStorage {
   storage: StorageV2
   isNativeV2: boolean
+}
+
+interface PendingRuleEvaluation extends RateLimitStorage {
+  provider: StorageProvider
+  rule: RateLimitRule
+  ruleIndex: number
   storageKey: string
   key: string
 }
@@ -312,7 +320,7 @@ interface WindowWrite extends PendingRuleEvaluation {
 export class AgentApplicationRateLimiter {
   private readonly fallbackStorage = new MemoryStorageV2()
   private readonly storageAdapters = new WeakMap<Storage, StorageV2>()
-  private readonly storageIds = new WeakMap<StorageV2, number>()
+  private readonly storageIds = new WeakMap<StorageProvider, number>()
   private readonly locks = new Map<string, Promise<void>>()
   private nextStorageId = 1
 
@@ -357,7 +365,7 @@ export class AgentApplicationRateLimiter {
 
     if (pendingEvaluations.length > 0) {
       return await this.withLocks(
-        pendingEvaluations.map(pending => this.getLockKey(pending.storage, pending.storageKey)),
+        pendingEvaluations.map(pending => this.getLockKey(pending)),
         async () => {
           const committed = new Map<string, WindowWrite>()
           let allowed = false
@@ -397,7 +405,7 @@ export class AgentApplicationRateLimiter {
       let retry = false
 
       for (const pending of pendingEvaluations) {
-        if (committed.has(this.getLockKey(pending.storage, pending.storageKey))) {
+        if (committed.has(this.getLockKey(pending))) {
           continue
         }
 
@@ -438,10 +446,7 @@ export class AgentApplicationRateLimiter {
 
       for (const pending of writes) {
         try {
-          const results = await pending.storage.write(
-            { [pending.storageKey]: pending.window },
-            pending.options
-          )
+          const results = await this.writeWindow(pending, pending.window, pending.options)
           const status = results?.[pending.storageKey]?.status
           if (
             status === StorageOperationStatus.Conflict ||
@@ -455,7 +460,7 @@ export class AgentApplicationRateLimiter {
           }
 
           assertStorageWriteSucceeded(results, [pending.storageKey])
-          committed.set(this.getLockKey(pending.storage, pending.storageKey), pending)
+          committed.set(this.getLockKey(pending), pending)
         } catch (err) {
           if (storageRetries >= (pending.rule.maxStorageRetries ?? DEFAULT_MAX_STORAGE_RETRIES)) {
             const decision = this.handleStorageError(pending.rule, {
@@ -482,7 +487,7 @@ export class AgentApplicationRateLimiter {
   }
 
   private async releaseQuota (write: WindowWrite): Promise<void> {
-    const { rule, storage, storageKey, window, isNativeV2 } = write
+    const { rule, storageKey, window } = write
     const maxRetries = rule.maxStorageRetries ?? DEFAULT_MAX_STORAGE_RETRIES
 
     try {
@@ -498,13 +503,9 @@ export class AgentApplicationRateLimiter {
         }
 
         const expectedVersion = current.eTag
-        if (isNativeV2 && expectedVersion === undefined) {
-          logger.warn('Cannot release rate limit quota without a storage version:', storageKey)
-          return
-        }
-
-        const results = await storage.write(
-          { [storageKey]: { ...current, count: current.count - 1 } },
+        const results = await this.writeWindow(
+          write,
+          { ...current, count: current.count - 1 },
           expectedVersion === undefined ? undefined : { expectedVersion }
         )
         const status = results[storageKey]?.status
@@ -602,7 +603,7 @@ export class AgentApplicationRateLimiter {
     pending: PendingRuleEvaluation,
     canWrite: boolean
   ): Promise<{ result?: RateLimitResult, write?: WindowWrite }> {
-    const { rule, ruleIndex, key, storageKey, isNativeV2 } = pending
+    const { rule, ruleIndex, key, isNativeV2 } = pending
     const current = await this.readWindow(pending)
     const now = Date.now()
     const window = this.getFixedWindow(rule, current, now)
@@ -618,14 +619,8 @@ export class AgentApplicationRateLimiter {
       }
     }
 
-    const expectedVersion = window.eTag
-    if (isNativeV2 && current !== undefined && !expectedVersion) {
-      throw ExceptionHelper.generateException(Error, Errors.RateLimitCounterVersionMissing, undefined, {
-        key: storageKey
-      })
-    }
-
     window.count++
+    const expectedVersion = window.eTag
     const options = expectedVersion !== undefined
       ? { expectedVersion }
       : current === undefined && isNativeV2
@@ -642,27 +637,47 @@ export class AgentApplicationRateLimiter {
     const items = await storage.read<WindowState>([storageKey])
     const value = getStorageReadValue(items, storageKey)
 
-    return value === undefined ? undefined : { ...value, eTag: items[storageKey].version }
+    return value === undefined ? undefined : { ...value, eTag: items[storageKey].version || undefined }
+  }
+
+  private writeWindow (
+    pending: PendingRuleEvaluation,
+    window: WindowState,
+    options?: StorageWriteOptions
+  ): Promise<StorageWriteResults> {
+    const remainingMs = window.resetAt - Date.now()
+    if (pending.isNativeV2 && Number.isFinite(remainingMs)) {
+      // Writes can be delayed after evaluation. Keep a valid TTL even if the
+      // window just elapsed, and preserve the fixed reset time on updates.
+      options = { ...options, ttl: Math.max(1, remainingMs) / 1000 }
+    }
+
+    return pending.storage.write({ [pending.storageKey]: window }, options)
   }
 
   private createPendingEvaluation (rule: RateLimitRule, ruleIndex: number, key: string): PendingRuleEvaluation {
     const provider = rule.storage ?? this.storage ?? this.fallbackStorage
-    const isNativeV2 = isStorageV2(provider)
-    const storage = isNativeV2 ? provider : this.getStorageAdapter(provider)
+    const resolved = isStorageV2(provider)
+      ? { storage: provider, isNativeV2: true }
+      : this.getStorageAdapter(provider)
     const storageKey = `rateLimit:${ruleIndex}:${key}`
 
-    return { rule, ruleIndex, storage, isNativeV2, storageKey, key }
+    return { provider, rule, ruleIndex, ...resolved, storageKey, key }
   }
 
-  private getStorageAdapter (storage: Storage): StorageV2 {
-    const existing = this.storageAdapters.get(storage)
-    if (existing) {
-      return existing
+  private getStorageAdapter (storage: Storage): RateLimitStorage {
+    const memory = asMemoryStorageV2(storage)
+    if (memory) {
+      return { storage: memory, isNativeV2: true }
     }
 
-    const adapter = asStorageV2(storage)
-    this.storageAdapters.set(storage, adapter)
-    return adapter
+    let adapter = this.storageAdapters.get(storage)
+    if (!adapter) {
+      adapter = asStorageV2(storage)
+      this.storageAdapters.set(storage, adapter)
+    }
+
+    return { storage: adapter, isNativeV2: false }
   }
 
   private async withLocks<T> (lockKeys: string[], action: () => Promise<T>): Promise<T> {
@@ -701,11 +716,11 @@ export class AgentApplicationRateLimiter {
     }
   }
 
-  private getLockKey (storage: StorageV2, storageKey: string): string {
-    return `${this.getStorageId(storage)}:${storageKey}`
+  private getLockKey ({ provider, storageKey }: PendingRuleEvaluation): string {
+    return `${this.getStorageId(provider)}:${storageKey}`
   }
 
-  private getStorageId (storage: StorageV2): number {
+  private getStorageId (storage: StorageProvider): number {
     const existing = this.storageIds.get(storage)
     if (existing) {
       return existing
