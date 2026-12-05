@@ -1,6 +1,6 @@
 {
     "recommendations": [
-        "github.copilot",
+        "github.copilot-chat",
         "connor4312.nodejs-testing",
         "dbaeumer.vscode-eslint",
         "webpro.vscode-knip"
