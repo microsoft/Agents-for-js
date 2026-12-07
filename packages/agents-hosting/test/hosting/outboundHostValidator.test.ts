@@ -145,20 +145,44 @@ describe('OutboundHostValidator', () => {
     assertDefaultMicrosoftHostAllowed('https://graph.microsoft.com/v1.0/me')
   })
 
-  it('allows the default SharePoint host', () => {
-    assertDefaultMicrosoftHostAllowed('https://contoso.sharepoint.com/file')
-  })
-
-  it('allows the default svc.ms host', () => {
-    assertDefaultMicrosoftHostAllowed('https://foo.svc.ms/download')
-  })
-
-  it('allows the default Azure Blob Storage host', () => {
-    assertDefaultMicrosoftHostAllowed('https://account.blob.core.windows.net/container/blob')
-  })
-
   it('allows the default Bot Framework host', () => {
     assertDefaultMicrosoftHostAllowed('https://webchat.botframework.com/callback')
+  })
+
+  it('requires explicit configuration for a SharePoint attachment host', () => {
+    const url = 'https://contoso.sharepoint.com/file'
+    const defaultValidator = new OutboundHostValidator({ enabled: true })
+    const configuredValidator = new OutboundHostValidator({ enabled: true, hosts: ['contoso.sharepoint.com'] })
+
+    assert.equal(defaultValidator.isAllowed(url), false)
+    assert.equal(defaultValidator.isAllowed(new URL(url)), false)
+    assert.equal(configuredValidator.isAllowed(url), true)
+    assert.equal(configuredValidator.isAllowed(new URL(url)), true)
+  })
+
+  it('requires explicit configuration for an svc.ms attachment host', () => {
+    const url = 'https://foo.svc.ms/download'
+    const defaultValidator = new OutboundHostValidator({ enabled: true })
+    const configuredValidator = new OutboundHostValidator({ enabled: true, hosts: ['foo.svc.ms'] })
+
+    assert.equal(defaultValidator.isAllowed(url), false)
+    assert.equal(defaultValidator.isAllowed(new URL(url)), false)
+    assert.equal(configuredValidator.isAllowed(url), true)
+    assert.equal(configuredValidator.isAllowed(new URL(url)), true)
+  })
+
+  it('requires explicit configuration for a blob storage attachment host', () => {
+    const url = 'https://account.blob.core.windows.net/container/blob'
+    const defaultValidator = new OutboundHostValidator({ enabled: true })
+    const configuredValidator = new OutboundHostValidator({
+      enabled: true,
+      hosts: ['account.blob.core.windows.net']
+    })
+
+    assert.equal(defaultValidator.isAllowed(url), false)
+    assert.equal(defaultValidator.isAllowed(new URL(url)), false)
+    assert.equal(configuredValidator.isAllowed(url), true)
+    assert.equal(configuredValidator.isAllowed(new URL(url)), true)
   })
 
   it('denies an unknown external host', () => {

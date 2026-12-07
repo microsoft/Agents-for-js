@@ -18,10 +18,7 @@ const DEFAULT_MICROSOFT_HOSTS = Object.freeze([
   'smba.trafficmanager.net',
   'teams.microsoft.com',
   'teams.microsoft.us',
-  'graph.microsoft.com',
-  'sharepoint.com',
-  'svc.ms',
-  'blob.core.windows.net'
+  'graph.microsoft.com'
 ])
 
 /** Configuration for the shared outbound-host allowlist. */
@@ -34,8 +31,9 @@ export interface OutboundHostValidatorOptions {
 
   /**
    * Indicates whether the built-in list of Microsoft first-party hosts
-   * (Bot Connector, Graph, SharePoint, Azure Blob/AMS) is included when enforcement is enabled.
-   * Defaults to `true`.
+   * (Bot Connector, Teams, and Graph) is included when enforcement is enabled.
+   * SharePoint and Azure Blob/AMS hosts are not included by default and must be
+   * added explicitly with `hosts` when needed. Defaults to `true`.
    */
   includeDefaultMicrosoftHosts?: boolean
 

@@ -230,6 +230,33 @@ describe('validated attachment fetching', () => {
     sinon.assert.calledTwice(fetchStub)
   })
 
+  for (const redirects of ['https', 'same-origin-bearer'] as const) {
+    it(`requires HTTPS for ${redirects} downloads even when loopback HTTP is enabled`, async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch').resolves(new Response(null, {
+        status: 302, headers: { location: 'http://127.0.0.1/file' }
+      }))
+      const downloader = client(new OutboundHostValidator({
+        enabled: true,
+        allowHttpForLoopback: true,
+        allowPrivateNetworkAddresses: true,
+        hosts: ['127.0.0.1']
+      }))
+
+      assert.equal(await downloader.get('http://127.0.0.1/file', headers, redirects), undefined)
+      assert.equal(await downloader.get('https://127.0.0.1/file', headers, redirects), undefined)
+      sinon.assert.calledOnce(fetchStub)
+    })
+  }
+
+  it('does not perform DNS checks for disabled custom policies in HTTPS redirect mode', async () => {
+    sinon.stub(globalThis, 'fetch').resolves(new Response('ok'))
+    const result = await client({ enabled: false, isAllowed: () => true })
+      .get('https://files.example/file', headers, 'https')
+
+    assert.equal(Buffer.from(result!.data).toString(), 'ok')
+    sinon.assert.notCalled(lookup)
+  })
+
   it('does not log credentials, signed queries, or raw DNS error details', async () => {
     const previous = createDebug.disable()
     const messages: string[] = []
