@@ -1,5 +1,6 @@
 import assert from 'node:assert'
 import { beforeEach, describe, it } from 'node:test'
+import { useFakeTimers } from 'sinon'
 import { MemoryStorage, MemoryStorageV2, Storage, StorageOperationStatus, StorageV2, StorageWriteMode } from '../../../src'
 
 describe('MemoryStorage V2', () => {
@@ -63,6 +64,28 @@ describe('MemoryStorage V2', () => {
 
     assert.strictEqual(write.key.status, StorageOperationStatus.NotFound)
     assert.strictEqual(remove.key.status, StorageOperationStatus.NotFound)
+  })
+
+  it('reclaims expired backing entries without removing overwritten entries early', async (t) => {
+    const clock = useFakeTimers()
+    t.after(() => clock.restore())
+
+    const backing: Record<string, string> = {}
+    const first = new MemoryStorageV2(backing)
+    const second = new MemoryStorageV2(backing)
+    await first.write({ renewed: { value: 1 }, persistent: { value: 1 } }, { ttl: 2 })
+    await first.write({ abandoned: { value: 1 } }, { ttl: 1 })
+    await clock.tickAsync(500)
+
+    await second.write({ renewed: { value: 2 } }, { ttl: 2.5 })
+    await second.write({ persistent: { value: 2 } })
+    await clock.tickAsync(500)
+    assert.deepStrictEqual(Object.keys(backing), ['renewed', 'persistent'])
+
+    await clock.tickAsync(1000)
+    assert.deepStrictEqual(Object.keys(backing), ['renewed', 'persistent'])
+    await clock.tickAsync(1000)
+    assert.deepStrictEqual(Object.keys(backing), ['persistent'])
   })
 
   it('accepts empty V2 batches', async () => {
