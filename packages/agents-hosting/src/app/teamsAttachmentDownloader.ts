@@ -14,7 +14,7 @@ import { decode } from 'jsonwebtoken'
 import type { Connections } from '../auth/connections'
 import { AgentApplication } from './agentApplication'
 import { describeImage, imageHints, isServiceImage } from './m365InlineImage'
-import { getHttpsUrl } from '../utils/outboundUrl'
+import { getHttpUrl } from '../utils/outboundUrl'
 import { createOutboundHostValidator, OutboundUrlPolicy } from '../outboundHostValidator'
 import { AttachmentDownloadHttpClient } from './attachmentDownloadHttpClient'
 
@@ -91,7 +91,7 @@ export class M365AttachmentDownloader<TState extends TurnState = TurnState> impl
       new HttpClient(),
       outboundHostValidator ?? createOutboundHostValidator()
     )
-    this.graphBaseUrl = getHttpsUrl(graphBaseUrl)
+    this.graphBaseUrl = getHttpUrl(graphBaseUrl)
     this._stateKey = stateKey
   }
 
@@ -134,14 +134,14 @@ export class M365AttachmentDownloader<TState extends TurnState = TurnState> impl
   ): Promise<InputFile | undefined> {
     const { content, contentUrl, name: filename } = attachment
     const contentType = attachment.contentType.toLowerCase()
-    const url = getHttpsUrl(contentUrl)
+    const url = getHttpUrl(contentUrl)
     let target = url
     let authorization: string | undefined
     let imageId: string | undefined
     let redirects: 'https' | 'same-origin-bearer' = 'https'
 
     if (content && typeof content === 'object' && 'downloadUrl' in content) {
-      target = typeof content.downloadUrl === 'string' ? getHttpsUrl(content.downloadUrl) : undefined
+      target = typeof content.downloadUrl === 'string' ? getHttpUrl(content.downloadUrl) : undefined
     } else if (contentType === fileInfoType) {
       const graph = this.graphBaseUrl
 
