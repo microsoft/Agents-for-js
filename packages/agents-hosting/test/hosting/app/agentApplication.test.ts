@@ -391,6 +391,15 @@ describe('Application', () => {
     assert.equal(handled, true)
   })
 
+  it('should record turn telemetry without reparsing the activity', async (t) => {
+    const context = new TurnContext(testAdapter, testActivity)
+    app.onActivity(ActivityTypes.Message, async () => {})
+    const fromObject = t.mock.method(Activity, 'fromObject')
+
+    assert.equal(await app.runInternal(context), true)
+    assert.equal(fromObject.mock.callCount(), 0)
+  })
+
   it('persists consecutive message turns without after-turn handlers with MemoryStorage', async () => {
     const storage = new MemoryStorage()
     const localApp = new AgentApplication({ storage })
