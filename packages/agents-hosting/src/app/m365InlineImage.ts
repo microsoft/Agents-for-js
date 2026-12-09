@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 import type { Attachment } from '@microsoft/agents-activity'
-import { getHttpsUrl } from '../utils/outboundUrl'
+import { getHttpUrl } from '../utils/outboundUrl'
 import type { InputFile } from './inputFileDownloader'
 
 /**
@@ -13,7 +13,7 @@ import type { InputFile } from './inputFileDownloader'
  * @returns True if the URL points to a service image, false otherwise.
  */
 export function isServiceImage (url: URL, serviceUrl?: string): boolean {
-  const service = getHttpsUrl(serviceUrl)
+  const service = getHttpUrl(serviceUrl)
   return service !== undefined && url.origin === service.origin &&
     url.pathname.startsWith(service.pathname.replace(/\/$/, '') + '/') &&
     !/%(?:2f|5c|25)/i.test(url.pathname)

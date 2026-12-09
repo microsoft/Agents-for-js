@@ -38,8 +38,8 @@ export class AttachmentDownloadHttpClient {
       const parsed = getHttpUrl(currentUrl)
       const allowed = parsed && (redirects === 'default' || parsed.protocol === 'https:') &&
         (this.hostValidator instanceof OutboundHostValidator
-        ? await this.hostValidator.isAllowedAsync(parsed)
-        : parsed.protocol === 'https:' && this.hostValidator.isAllowed(currentUrl) &&
+          ? await this.hostValidator.isAllowedAsync(parsed)
+          : parsed.protocol === 'https:' && this.hostValidator.isAllowed(currentUrl) &&
           (!this.hostValidator.enabled || await hasAllowedOutboundAddresses(parsed)))
       if (!allowed) {
         return this.blocked(currentUrl)
