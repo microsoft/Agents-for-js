@@ -3,28 +3,29 @@
 
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { Activity } from '@microsoft/agents-activity'
 import { AgentApplicationTraceDefinitions } from '../../../src/observability/traces'
 
 describe('AgentApplicationTraceDefinitions.run', () => {
   it('should add a named activity to the turn span', () => {
-    const attributes = endRunTrace(Activity.fromObject({
-      type: 'event',
-      name: 'application/vnd.contoso.order',
+    const attributes = endRunTrace({
+      activityType: 'event',
+      activityName: 'application/vnd.contoso.order',
       channelId: 'msteams',
-    }))
+    })
 
     assert.equal(attributes['activity.name'], 'application/vnd.contoso.order')
   })
 
   it('should set activity.name to unknown when the activity has no name', () => {
-    const attributes = endRunTrace(Activity.fromObject({ type: 'message' }))
+    const attributes = endRunTrace({ activityType: 'message' })
 
     assert.equal(attributes['activity.name'], 'unknown')
   })
 })
 
-function endRunTrace (activity: Activity): Record<string, unknown> {
+function endRunTrace (
+  activityFields: Partial<typeof AgentApplicationTraceDefinitions.run.record>
+): Record<string, unknown> {
   let attributes: Record<string, unknown> = {}
 
   AgentApplicationTraceDefinitions.run.end({
@@ -34,8 +35,9 @@ function endRunTrace (activity: Activity): Record<string, unknown> {
       }
     } as any,
     record: {
+      ...AgentApplicationTraceDefinitions.run.record,
+      ...activityFields,
       authorized: true,
-      activity,
       routeMatched: true,
     },
     duration: 0,

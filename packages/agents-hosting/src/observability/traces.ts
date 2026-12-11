@@ -12,22 +12,22 @@ export const AgentApplicationTraceDefinitions = {
     name: SpanNames.AGENTS_APP_RUN,
     record: {
       authorized: false,
-      activity: Activity.fromObject({ type: 'unknown' }),
+      activityType: 'unknown',
+      channelId: 'unknown',
+      activityName: 'unknown',
       routeMatched: false,
     },
     end ({ span, record, duration, error }) {
-      const { activity } = record
-
       const attributes = {
-        'activity.type': activity.type ?? 'unknown',
-        'activity.channel_id': activity.channelId ?? 'unknown'
+        'activity.type': record.activityType ?? 'unknown',
+        'activity.channel_id': record.channelId ?? 'unknown'
       }
 
       span.setAttributes({
         'route.authorized': record.authorized,
         'route.matched': record.routeMatched,
         ...attributes,
-        'activity.name': activity.name ?? 'unknown'
+        'activity.name': record.activityName ?? 'unknown'
       })
 
       HostingMetrics.turnsTotalCounter.add(1, attributes)
