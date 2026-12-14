@@ -1,5 +1,6 @@
 import { strict as assert } from 'assert'
 import { describe, it, mock } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import {
   AgentType,
   ConnectionSettings,
@@ -138,6 +139,87 @@ describe('CopilotStudioClient', function () {
 
     return mockResponse as unknown as Response
   }
+
+  it('sends only one POST while the consumer is paused at turn.complete', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const data = 'event: activity\ndata: {"type":"event","name":"turn.complete"}\n\n'
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(data))
+    const client = new CopilotStudioClient(createTestSettings(), 'test-token')
+    const message = Activity.fromObject({ type: 'message', text: 'Hello' })
+    const stream = client.sendActivityStreaming(message, 'test-conversation-id')
+
+    try {
+      const first = await stream.next()
+      assert.equal(first.done, false)
+      assert.equal(first.value.name, 'turn.complete')
+      await setImmediate()
+      t.mock.timers.tick(5000)
+      assert.equal(fetchMock.mock.callCount(), 1)
+      assert.equal((await stream.next()).done, true)
+    } finally {
+      await stream.return(undefined)
+    }
+  })
+
+  it('reports EOF before turn completion after yielding the available activities', async (t) => {
+    const data = [
+      'event: activity\ndata: {"type":"message","text":"First"}\n\n',
+      'event: activity\ndata: {"type":"message","text":"Second"}\n\n'
+    ].join('')
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(data))
+    const client = new CopilotStudioClient(createTestSettings(), 'test-token')
+    const stream = client.startConversationStreaming()
+
+    const first = await stream.next()
+    assert.equal(first.value.text, 'First')
+    await setImmediate()
+    const second = await stream.next()
+    assert.equal(second.value.text, 'Second')
+    await assert.rejects(stream.next(), /response stream ended before the turn completed/)
+    assert.equal(fetchMock.mock.callCount(), 1)
+  })
+
+  it('reports a response read failure without submitting another turn', async (t) => {
+    const failure = new TypeError('Connection lost')
+    const body = new ReadableStream({
+      pull (controller) {
+        controller.error(failure)
+      }
+    })
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(body))
+    const client = new CopilotStudioClient(createTestSettings(), 'test-token')
+    const message = Activity.fromObject({ type: 'message', text: 'Hello' })
+
+    await assert.rejects(
+      client.executeWithResponse(message, 'test-conversation-id'),
+      /response stream ended before the turn completed/
+    )
+    assert.equal(fetchMock.mock.callCount(), 1)
+  })
+
+  it('rejects a failed initial POST without reconnecting', async (t) => {
+    const failure = new TypeError('Failed to fetch')
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => {
+      throw failure
+    })
+    const client = new CopilotStudioClient(createTestSettings(), 'test-token')
+
+    await assert.rejects(client.startConversationStreaming().next(), failure)
+    assert.equal(fetchMock.mock.callCount(), 1)
+  })
+
+  it('completes a 204 POST response and retains the conversation ID', async (t) => {
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(null, {
+      status: 204,
+      headers: { 'x-ms-conversationid': 'empty-turn' }
+    }))
+    const client = new CopilotStudioClient(createTestSettings(), 'test-token')
+    const response = await client.startConversationWithResponse()
+
+    assert.equal(response.conversationId, 'empty-turn')
+    assert.deepEqual(response.activities, [])
+    assert.equal(fetchMock.mock.callCount(), 1)
+  })
 
   describe('startConversationAsync', function () {
     it('should start a conversation and return activities', async function () {
@@ -1756,6 +1838,22 @@ describe('subscribeAsync', function () {
 
     return mockResponse as unknown as Response
   }
+
+  it('reconnects a GET subscription using the last received event ID', async (t) => {
+    const requests: RequestInit[] = []
+    t.mock.method(globalThis, 'fetch', async (_url: string | URL, init: RequestInit) => {
+      requests.push(init)
+      if (requests.length === 1) {
+        return new Response('retry: 1\nid: first\nevent: activity\ndata: {"type":"message"}\n\n')
+      }
+      return new Response(null, { status: 204 })
+    })
+    const client = new CopilotStudioClient(createTestSettings(), 'test-token')
+    await consumeStream(client.subscribeAsync('test-conversation-id'))
+
+    assert.deepEqual(requests.map(request => request.method), ['GET', 'GET'])
+    assert.equal(new Headers(requests[1].headers).get('Last-Event-ID'), 'first')
+  })
 
   it('should subscribe to conversation and receive events', async function () {
     const settings = createTestSettings()
