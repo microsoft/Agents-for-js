@@ -146,6 +146,8 @@ export class CopilotStudioClient {
     const managed = trace(CopilotStudioClientTraceDefinitions.postRequest)
     const redactedUrl = redactUrl(url) ?? ''
     managed.record({ url: redactedUrl, method })
+    let closeSource: (() => void) | undefined
+    let reader: ReadableStreamDefaultReader<EventSourceMessage> | undefined
 
     try {
       this.logDiagnostic(`Request URL: ${redactedUrl}`)
@@ -156,11 +158,10 @@ export class CopilotStudioClient {
 
       const streamMap = new Map<string, { text: string, sequence: number }[]>()
       let turnCompleted = false
-      let source: EventSourceClient
       // Closing EventSource discards its iterator queue. Keep parsed events available to slow readers.
       const events = new ReadableStream<EventSourceMessage>({
         start: controller => {
-          source = createEventSource({
+          const source = createEventSource({
             url,
             headers: {
               Authorization: `Bearer ${this.token}`,
@@ -198,13 +199,17 @@ export class CopilotStudioClient {
               }
             }
           })
-        },
-        cancel () {
-          source.close()
+          closeSource = () => source.close()
         }
       })
 
-      for await (const { data, event } of events) {
+      reader = events.getReader()
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) {
+          break
+        }
+        const { data, event } = value
         if (data && event === 'activity') {
           try {
             const activity = Activity.fromJson(data)
@@ -268,6 +273,8 @@ export class CopilotStudioClient {
     } catch (error) {
       throw managed.fail(error)
     } finally {
+      closeSource?.()
+      reader?.releaseLock()
       managed.end()
     }
   }

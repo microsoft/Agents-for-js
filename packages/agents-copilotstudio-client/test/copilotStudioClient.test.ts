@@ -2026,7 +2026,14 @@ describe('shared client conversation isolation', () => {
     return new CopilotStudioClient({ directConnectUrl: 'https://fixture.example/api' }, 'test-token')
   }
 
-  it('streams startup activities before returning header metadata', async (t) => {
+  it('streams startup activities and returns header metadata without native stream iteration', async (t) => {
+    const prototype = ReadableStream.prototype
+    const iterator = Object.getOwnPropertyDescriptor(prototype, Symbol.asyncIterator)!
+    Object.defineProperty(prototype, Symbol.asyncIterator, { value: undefined })
+    t.after(() => {
+      Object.defineProperty(prototype, Symbol.asyncIterator, iterator)
+    })
+
     const response = startResponse('header-A', { type: 'message', text: 'Hello', conversation: { id: 'activity-A' } })
     t.mock.method(globalThis, 'fetch', async () => response.response)
     const stream = client().startConversationStreaming({ locale: 'fr-FR' })
