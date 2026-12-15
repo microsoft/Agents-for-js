@@ -114,6 +114,11 @@ export const Errors: { [key: string]: AgentErrorDefinition } = {
     description: 'A non-empty access token is required for conversation endpoint discovery.'
   },
 
+  IncompleteTurnStream: {
+    code: -140038,
+    description: 'The Copilot Studio response stream ended before the turn completed.'
+  },
+
   ActivityCannotBeNull: {
     code: -140040,
     description: 'Activity cannot be null.'

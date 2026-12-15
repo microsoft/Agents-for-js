@@ -328,6 +328,7 @@ It can be configured with environment variables:
 OutboundHostValidator__Enabled=true
 OutboundHostValidator__IncludeDefaultMicrosoftHosts=true
 OutboundHostValidator__AllowPrivateNetworkAddresses=false
+OutboundHostValidator__AllowHttpForLoopback=false
 OutboundHostValidator__Hosts=contoso.com,fabrikam.com
 ```
 
@@ -335,9 +336,12 @@ Indexed host variables such as `OutboundHostValidator__Hosts__0=contoso.com` are
 also supported. A host entry matches both the exact host and its subdomains, and
 is normalized (scheme/port/path stripped; a leading `*.` is accepted and ignored).
 
-When enforcement is enabled, `CloudAdapter` rejects inbound activities whose
-`serviceUrl` host is not allowlisted, and it also rejects `serviceurl` claim
-mismatches (equivalent to `CloudAdapterOptions.validateServiceUrl=true`).
+When enforcement is enabled, `CloudAdapter` validates the activity's `serviceUrl`
+against the outbound policy. If the token contains a `serviceurl` claim, the URL
+must also match the claim's scheme, hostname, and effective port. Paths can differ,
+and an explicit default port is equivalent to an implicit one. The deprecated
+`CloudAdapterOptions.validateServiceUrl` option also enables claim validation.
+When both options are off, a claim mismatch only produces a warning.
 
 For explicit configuration, reuse the same immutable policy in the adapter and
 attachment downloaders:
@@ -363,7 +367,7 @@ const agent = new AgentApplication({
 })
 ```
 
-When enforcement is enabled, URLs must use HTTPS and must not contain userinfo.
+When enforcement is enabled, HTTPS is required by default and userinfo is rejected.
 Both attachment downloaders validate the actual download destination and every
 redirect before requesting it. They check all DNS answers and reject private,
 shared (RFC 6598 `100.64.0.0/10`), loopback, link-local, unique-local,
@@ -374,21 +378,29 @@ rejected destination. Warnings use `DEBUG=agents:attachmentDownloader:*` or
 `DEBUG=agents:outboundHostValidator:*` and do not include URL query strings or
 credentials.
 
-To deliberately access an allowlisted private or shared-network attachment destination,
-set `allowPrivateNetworkAddresses: true` (or the equivalent environment variable
-above). This exception does not bypass HTTPS, userinfo checks, or the host
-allowlist. Existing custom `OutboundUrlPolicy` implementations remain supported;
-enabled custom policies are checked at every hop and receive the same HTTPS and
-public-address safeguards, without the built-in private-network exception.
+`allowPrivateNetworkAddresses: true` permits allowlisted private and shared-network
+destinations. For local development, the built-in policy can also permit HTTP for
+`localhost` and loopback IP addresses. Enable both options and allowlist the exact
+host used by the callback or attachment URL. For example, a local agent using
+`http://localhost:3978` can use these settings.
 
-Initial request headers, including authorization, are not forwarded to any
-redirect, even on the same origin. Services requiring authorization on a
-redirected endpoint must supply a directly accessible, allowed download URL.
-Redirects are limited to 50 hops.
+```dotenv
+OutboundHostValidator__Enabled=true
+OutboundHostValidator__Hosts=localhost
+OutboundHostValidator__AllowPrivateNetworkAddresses=true
+OutboundHostValidator__AllowHttpForLoopback=true
+```
 
-Enforcement remains **disabled by default**. With enforcement disabled, existing
-downloads retain native `fetch` redirects and their initial authentication
-behavior, and do not perform the new DNS checks. Applications already enabling
+Use `allowHttpForLoopback` and `allowPrivateNetworkAddresses` for the equivalent
+programmatic or structured configuration. Non-loopback hosts still require HTTPS.
+The attachment client applies HTTPS and public-address checks to enabled custom
+`OutboundUrlPolicy` implementations at every hop.
+
+With validation enabled, the generic downloader sends credentials only on the
+first request. It follows up to 50 redirects.
+
+Enforcement remains **disabled by default**. With enforcement disabled, the
+generic downloader uses native `fetch` redirects. Applications already enabling
 validation may need to replace HTTP URLs and explicitly allow intended private
 destinations. The synchronous `isAllowed()` check validates URL/host/literal
 address policy; `isAllowedAsync()` additionally checks DNS answers and is used
@@ -398,8 +410,45 @@ by the attachment downloaders. Adapter service-URL checks remain synchronous.
 connection to a validated address; use network egress controls as additional
 protection against DNS rebinding. Host allowlisting is not credential-audience
 authorization: an allowed Microsoft-hosted domain may contain tenant-controlled
-content. These controls do not change which initial attachment requests receive
-Connector credentials. In particular, legacy/default downloads can still send
-credentials to an activity-selected destination. Separating preauthenticated
-Teams/OneDrive downloads from authenticated Connector attachment operations is
-a separate compatibility-sensitive change.
+content.
+
+### Teams and M365 input files
+
+Register `new M365AttachmentDownloader()` in `fileDownloaders` to read file bytes,
+MIME type, and an optional `filename` from the `inputFiles` turn-state collection.
+The downloader checks HTTPS on every request and redirect, including when host
+allowlisting is disabled.
+
+- Signed uploads use `content.downloadUrl` without credentials, including when
+  the activity omits `contentUrl`. An invalid or expired signed URL skips that file.
+- For a pasted Teams image, the Bot attachment URL must be under the inbound
+  service URL before the downloader uses the turn connector's bearer. Image
+  signatures determine the filename and MIME type. Companion HTML supplies a
+  fallback format hint and is omitted from the file collection.
+- For unsigned Teams file metadata, eligible agentic users in personal, group
+  chat, and channel conversations use their configured connection to download
+  the shared item through Graph. The file must be shared with the user, and
+  their Graph token needs file or site access. For sovereign clouds, pass the
+  versioned Graph endpoint as the third constructor argument and allow its
+  download destinations when host validation is enabled.
+
+Pasted-image and Graph requests retain the bearer across same-origin redirects.
+After crossing origins, all remaining hops are anonymous. Other direct M365
+attachment URLs use the connector credential on the first request only.
+
+### Turn error diagnostics
+
+The default CloudAdapter handler sends generic user messages. Diagnostic traces
+contain the error message; they omit stack traces unless
+`CloudAdapterOptions__emitStackTrace=true` is explicitly configured for development.
+CloudAdapter delivers trace activities only to Emulator. This option does not
+redact sensitive text embedded in error messages and does not detect NODE_ENV.
+
+Migration note: `emitStackTrace` now controls outbound trace stacks rather than
+server log verbosity. Enabled server logs retain available stacks independently;
+actual logging depends on namespace and sink configuration.
+
+Use `agent.onError(async (context, error) => { ... })` or assign
+`adapter.onTurnError` for friendly responses or application-defined recovery.
+A replacement owns logging and responses completely; default diagnostic options
+do not govern it. Await all turn work before the callback completes.

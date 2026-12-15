@@ -56,7 +56,7 @@ jobs:
         run: node scripts/set-version.mjs
 
       - name: Publish Test Report
-        uses: dorny/test-reporter@cc52f364a405169afe07bb00dab3d375b451229d
+        uses: dorny/test-reporter@a49bbc60f4a8d81cf3800a2307b345f7b841c22a
         if: success() || failure()
         with:
           name: Node Tests 

@@ -3,7 +3,7 @@
  * Licensed under the MIT License.
  */
 
-import { createEventSource, EventSourceClient, EventSourceOptions } from 'eventsource-client'
+import { createEventSource, EventSourceClient, EventSourceMessage, EventSourceOptions } from 'eventsource-client'
 import { ConnectionSettings } from './connectionSettings'
 import { getCopilotStudioConnectionUrl, getCopilotStudioSubscribeUrl } from './powerPlatformEnvironment'
 import { Activity, ActivityTypes, ConversationAccount, ExceptionHelper } from '@microsoft/agents-activity'
@@ -134,6 +134,7 @@ export class CopilotStudioClient {
    * @param url The connection URL for Copilot Studio.
    * @param body Optional. The request body (for POST).
    * @param method Optional. The HTTP method (default: POST).
+   * @param conversation Conversation metadata updated from the response.
    * @returns An async generator yielding the Agent's Activities.
    */
   private async * postRequestAsync (
@@ -145,6 +146,8 @@ export class CopilotStudioClient {
     const managed = trace(CopilotStudioClientTraceDefinitions.postRequest)
     const redactedUrl = redactUrl(url) ?? ''
     managed.record({ url: redactedUrl, method })
+    let closeSource: (() => void) | undefined
+    let reader: ReadableStreamDefaultReader<EventSourceMessage> | undefined
 
     try {
       this.logDiagnostic(`Request URL: ${redactedUrl}`)
@@ -154,100 +157,124 @@ export class CopilotStudioClient {
       logger.debug(`>>> SEND TO ${redactedUrl}`)
 
       const streamMap = new Map<string, { text: string, sequence: number }[]>()
-      let requestError: Error | undefined
-      const eventSourceRef: { current?: EventSourceClient } = {}
-      const responseHandlers = this.createEventSourceResponseHandlers(
-        () => eventSourceRef.current,
-        (error) => {
-          requestError = error
-        },
-        conversation
-      )
-
-      const eventSource: EventSourceClient = createEventSource({
-        url,
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          'User-Agent': UserAgentHelper.getProductInfo(),
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream'
-        },
-        body: body ? JSON.stringify(body) : undefined,
-        method,
-        ...responseHandlers
-      })
-      eventSourceRef.current = eventSource
-
-      try {
-        for await (const { data, event } of eventSource) {
-          if (data && event === 'activity') {
-            try {
-              const activity = Activity.fromJson(data)
-              if (!conversation.id.trim() && activity.conversation?.id?.trim()) {
-                conversation.id = activity.conversation.id
+      let turnCompleted = false
+      // Closing EventSource discards its iterator queue. Keep parsed events available to slow readers.
+      const events = new ReadableStream<EventSourceMessage>({
+        start: controller => {
+          const source = createEventSource({
+            url,
+            headers: {
+              Authorization: `Bearer ${this.token}`,
+              'User-Agent': UserAgentHelper.getProductInfo(),
+              'Content-Type': 'application/json',
+              Accept: 'text/event-stream'
+            },
+            body: body ? JSON.stringify(body) : undefined,
+            method,
+            fetch: async (url, init) => {
+              try {
+                const response = await this.sendRequestAsync(url, init)
+                this.processResponseHeaders(response.headers, conversation)
+                if (response.status === 204) {
+                  turnCompleted = true
+                  controller.close()
+                }
+                return response
+              } catch (error) {
+                source.close()
+                controller.error(error)
+                throw error
               }
-              managed.actions.receivedFromCopilot(activity.type, pseudonymizeConversationId(activity.conversation?.id, this.settings.diagnosticsPseudonymKey))
-
-              // check to see if this activity is part of the streamed response, in which case we need to accumulate the text
-              const streamingEntity = activity.entities?.find(e => e.type === 'streaminfo' && e.streamType === 'streaming')
-              switch (activity.type) {
-                case ActivityTypes.Message:
-                  if (conversation.updateLegacyDefault && !this.conversationId.trim()) { // Legacy implicit routing only.
-                    this.conversationId = activity.conversation?.id ?? ''
-                    logger.debug(`Conversation ID: ${pseudonymizeConversationId(this.conversationId, this.settings.diagnosticsPseudonymKey)}`)
-                  }
-                  yield activity
-                  break
-                case ActivityTypes.Typing:
-                  logger.debug(`Activity type: ${activity.type}`)
-                  // Accumulate the text as it comes in from the stream.
-                  // This also accounts for the "old style" of streaming where the stream info is in channelData.
-                  if (streamingEntity || activity.channelData?.streamType === 'streaming') {
-                    const text = activity.text ?? ''
-                    const id = (streamingEntity?.streamId ?? activity.channelData?.streamId)
-                    const sequence = (streamingEntity?.streamSequence ?? activity.channelData?.streamSequence)
-                    // Accumulate the text chunks based on stream ID and sequence number.
-                    if (id && sequence) {
-                      if (streamMap.has(id)) {
-                        const existing = streamMap.get(id)!
-                        existing.push({ text, sequence })
-                        streamMap.set(id, existing)
-                      } else {
-                        streamMap.set(id, [{ text, sequence }])
-                      }
-                      activity.text = streamMap.get(id)?.sort((a, b) => a.sequence - b.sequence).map(item => item.text).join('') || ''
-                    }
-                  }
-                  yield activity
-                  break
-                default:
-                  logger.debug(`Activity type: ${activity.type}`)
-                  yield activity
-                  break
+            },
+            onMessage: message => {
+              if (source.readyState !== 'closed') {
+                controller.enqueue(message)
               }
-            } catch (error) {
-              logger.error('Failed to parse activity:', error)
+            },
+            onScheduleReconnect: () => {
+              // A disconnect can occur after the service has already accepted the turn.
+              if (source.readyState !== 'closed') {
+                source.close()
+                controller.close()
+              }
             }
-          } else if (event === 'end') {
-            logger.debug('Stream complete')
-            break
-          }
-
-          if (eventSource.readyState === 'closed') {
-            logger.debug('Connection closed')
-            break
-          }
+          })
+          closeSource = () => source.close()
         }
+      })
 
-        if (requestError) {
-          throw requestError
+      reader = events.getReader()
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) {
+          break
         }
-      } finally {
-        eventSource.close()
+        const { data, event } = value
+        if (data && event === 'activity') {
+          try {
+            const activity = Activity.fromJson(data)
+            if (activity.type === ActivityTypes.Event && activity.name === 'turn.complete') {
+              turnCompleted = true
+            }
+            if (!conversation.id.trim() && activity.conversation?.id?.trim()) {
+              conversation.id = activity.conversation.id
+            }
+            managed.actions.receivedFromCopilot(activity.type, pseudonymizeConversationId(activity.conversation?.id, this.settings.diagnosticsPseudonymKey))
+
+            // check to see if this activity is part of the streamed response, in which case we need to accumulate the text
+            const streamingEntity = activity.entities?.find(e => e.type === 'streaminfo' && e.streamType === 'streaming')
+            switch (activity.type) {
+              case ActivityTypes.Message:
+                if (conversation.updateLegacyDefault && !this.conversationId.trim()) { // Legacy implicit routing only.
+                  this.conversationId = activity.conversation?.id ?? ''
+                  logger.debug(`Conversation ID: ${pseudonymizeConversationId(this.conversationId, this.settings.diagnosticsPseudonymKey)}`)
+                }
+                yield activity
+                break
+              case ActivityTypes.Typing:
+                logger.debug(`Activity type: ${activity.type}`)
+                // Accumulate the text as it comes in from the stream.
+                // This also accounts for the "old style" of streaming where the stream info is in channelData.
+                if (streamingEntity || activity.channelData?.streamType === 'streaming') {
+                  const text = activity.text ?? ''
+                  const id = (streamingEntity?.streamId ?? activity.channelData?.streamId)
+                  const sequence = (streamingEntity?.streamSequence ?? activity.channelData?.streamSequence)
+                  // Accumulate the text chunks based on stream ID and sequence number.
+                  if (id && sequence) {
+                    if (streamMap.has(id)) {
+                      const existing = streamMap.get(id)!
+                      existing.push({ text, sequence })
+                      streamMap.set(id, existing)
+                    } else {
+                      streamMap.set(id, [{ text, sequence }])
+                    }
+                    activity.text = streamMap.get(id)?.sort((a, b) => a.sequence - b.sequence).map(item => item.text).join('') || ''
+                  }
+                }
+                yield activity
+                break
+              default:
+                logger.debug(`Activity type: ${activity.type}`)
+                yield activity
+                break
+            }
+          } catch (error) {
+            logger.error('Failed to parse activity:', error)
+          }
+        } else if (event === 'end') {
+          logger.debug('Stream complete')
+          return
+        }
+      }
+
+      if (!turnCompleted) {
+        throw ExceptionHelper.generateException(Error, Errors.IncompleteTurnStream)
       }
     } catch (error) {
       throw managed.fail(error)
     } finally {
+      closeSource?.()
+      reader?.releaseLock()
       managed.end()
     }
   }
@@ -283,8 +310,7 @@ export class CopilotStudioClient {
 
   private createEventSourceResponseHandlers (
     getEventSource: () => EventSourceClient | undefined,
-    setRequestError: (error: Error) => void,
-    conversation?: RequestConversation
+    setRequestError: (error: Error) => void
   ): Pick<EventSourceOptions, 'onScheduleReconnect' | 'fetch'> {
     let hasFailedResponse = false
 
@@ -302,7 +328,7 @@ export class CopilotStudioClient {
           setRequestError(failedResponseError)
           throw failedResponseError
         }
-        this.processResponseHeaders(response.headers, conversation)
+        this.processResponseHeaders(response.headers)
         return response
       }
     }

@@ -38,6 +38,10 @@ interface AzureBotActiveHandler extends ActiveAuthorizationHandler {
    * The current category of the handler.
    */
   category?: Category
+  /**
+   * Optional trace context persisted with the session.
+   */
+  __link?: unknown
 }
 
 /**
@@ -253,10 +257,14 @@ export class AzureBotAuthorization implements AuthorizationHandler {
       const [category] = activity.name?.split('/') ?? [Category.UNKNOWN]
 
       const storage = new HandlerStorage<AzureBotActiveHandler>(this.settings.storage, context)
+      const spanContext = actions.link(active?.__link)
+      const writeSession = (session: AzureBotActiveHandler) => {
+        return storage.write(spanContext ? { ...session, __link: spanContext } : session)
+      }
 
       try {
         if (!active) {
-          status = await this.setToken(storage, context, undefined, undefined, reason)
+          status = await this.setToken(writeSession, context, undefined, undefined, reason)
           return status
         }
 
@@ -271,7 +279,7 @@ export class AzureBotAuthorization implements AuthorizationHandler {
         }
 
         if (category === Category.SIGNIN) {
-          await storage.write({ ...active, category })
+          await writeSession({ ...active, category })
           status = await this.handleSignInActivities(context, reason)
           if (status !== AuthorizationHandlerStatus.IGNORED) {
             return status
@@ -286,14 +294,14 @@ export class AzureBotAuthorization implements AuthorizationHandler {
           return status
         }
 
-        const verification = await this.codeVerification(storage, context, active, reason)
+        const verification = await this.codeVerification(writeSession, context, active, reason)
         status = verification.status
         if (status !== AuthorizationHandlerStatus.APPROVED) {
           return status
         }
 
         try {
-          const result = await this.setToken(storage, context, active, verification.code, reason)
+          const result = await this.setToken(writeSession, context, active, verification.code, reason)
           status = result
           if (result !== AuthorizationHandlerStatus.APPROVED) {
             await sendInvokeResponse(context, { status: 404 })
@@ -311,7 +319,6 @@ export class AzureBotAuthorization implements AuthorizationHandler {
           throw error
         }
       } finally {
-        await actions.link(storage)
         record({
           handlerId: this.id,
           status: status ?? 'unknown',
@@ -395,7 +402,13 @@ export class AzureBotAuthorization implements AuthorizationHandler {
   /**
    * Sets the token from the token response or initiates the sign-in flow.
    */
-  private async setToken (storage: HandlerStorage<AzureBotActiveHandler>, context: TurnContext, active?: AzureBotActiveHandler, code?: string, reason: { message: string } = { message: '' }): Promise<AuthorizationHandlerStatus> {
+  private async setToken (
+    writeSession: (session: AzureBotActiveHandler) => Promise<void>,
+    context: TurnContext,
+    active?: AzureBotActiveHandler,
+    code?: string,
+    reason: { message: string } = { message: '' }
+  ): Promise<AuthorizationHandlerStatus> {
     const { activity } = context
 
     const userTokenClient = await this.getUserTokenClient(context)
@@ -414,7 +427,7 @@ export class AzureBotAuthorization implements AuthorizationHandler {
 
       const oCard = CardFactory.oauthCard(this.options.azureBotOAuthConnectionName!, this.options.title!, this.options.text!, signInResource, this.options.enableSso)
       await context.sendActivity(MessageFactory.attachment(oCard))
-      await storage.write({ activity, id: this.id, ...(active ?? {}), attemptsLeft: this.maxAttempts })
+      await writeSession({ activity, id: this.id, ...(active ?? {}), attemptsLeft: this.maxAttempts })
       return AuthorizationHandlerStatus.PENDING
     }
 
@@ -506,7 +519,12 @@ export class AzureBotAuthorization implements AuthorizationHandler {
   /**
    * Verifies the magic code provided by the user.
    */
-  private async codeVerification (storage: HandlerStorage<AzureBotActiveHandler>, context: TurnContext, active?: AzureBotActiveHandler, reason: { message: string } = { message: '' }): Promise<{ status: AuthorizationHandlerStatus, code?: string }> {
+  private async codeVerification (
+    writeSession: (session: AzureBotActiveHandler) => Promise<void>,
+    context: TurnContext,
+    active?: AzureBotActiveHandler,
+    reason: { message: string } = { message: '' }
+  ): Promise<{ status: AuthorizationHandlerStatus, code?: string }> {
     if (!active) {
       logger.debug(this.prefix('No active session found. Skipping code verification.'), context.activity)
       return { status: AuthorizationHandlerStatus.IGNORED }
@@ -532,7 +550,7 @@ export class AzureBotAuthorization implements AuthorizationHandler {
       reason.message = `Invalid magic code entered. Attempts left: ${active.attemptsLeft}`
       logger.warn(this.prefix(reason.message), activity)
       await context.sendActivity(MessageFactory.text(this.messages.invalidCodeFormat(active.attemptsLeft)))
-      await storage.write({ ...active, attemptsLeft: active.attemptsLeft - 1 })
+      await writeSession({ ...active, attemptsLeft: active.attemptsLeft - 1 })
       return { status: AuthorizationHandlerStatus.PENDING }
     }
 

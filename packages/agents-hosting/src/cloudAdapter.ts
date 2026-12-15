@@ -74,14 +74,15 @@ export interface CloudAdapterOptions {
 
   /**
    * When `true`, the default `onTurnError` handler includes `error.stack` in
-   * its log output. Defaults to `false`.
+   * outbound diagnostic traces. Defaults to `false`. Enabled server logs retain
+   * stacks independently. Custom handlers own their diagnostic policy.
    *
    * Env var: `CloudAdapterOptions__emitStackTrace`.
    */
   emitStackTrace?: boolean
 
   /**
-   * When `true`, an inbound activity whose `serviceUrl` host does not match
+   * When `true`, an inbound activity whose `serviceUrl` origin does not match
    * the `serviceurl` claim on the caller's identity is rejected with HTTP 400.
    * When `false` (default for backward compatibility), the mismatch is logged
    * as a warning but the activity is still processed.
@@ -199,22 +200,25 @@ export class CloudAdapter extends BaseAdapter {
     this._hostValidator = outboundHostValidator ??
       createOutboundHostValidator({ configurationContext: options?.configurationContext })
 
-    // Install a CloudAdapter-aware default `onTurnError` that honors
-    // `emitStackTrace`. The base class default only logs the message; we
-    // preserve that user-facing behavior (trace + messages) but add an
-    // optional stack trace for operators when explicitly opted in.
-    this.onTurnError = async (context: TurnContext, error: Error) => {
-      const detail = this._options.emitStackTrace && error?.stack ? error.stack : `${error}`
-      logger.error(`\n [onTurnError] unhandled error: ${detail}`)
-      await context.sendTraceActivity(
-        'OnTurnError Trace',
-        `${error}`,
-        'https://www.botframework.com/schemas/error',
-        'TurnError'
-      )
-      await context.sendActivity('The agent encountered an error or bug.')
-      await context.sendActivity('To continue to run this agent, please fix the source code.')
-    }
+    this.onTurnError = this.handleTurnError.bind(this)
+  }
+
+  private async handleTurnError (context: TurnContext, error: Error): Promise<void> {
+    const message = `${error}`
+    const serverDetails = error.stack ? `${message}\n${error.stack}` : message
+    const traceDetails = this._options.emitStackTrace && error.stack ? error.stack : message
+
+    // Pass text so telemetry sinks retain the stack rather than serializing only Error.message.
+    logger.error(`\n [onTurnError] unhandled error: ${serverDetails}`)
+
+    await context.sendTraceActivity(
+      'OnTurnError Trace',
+      traceDetails,
+      'https://www.botframework.com/schemas/error',
+      'TurnError'
+    )
+    await context.sendActivity('The agent encountered an error or bug.')
+    await context.sendActivity('To continue to run this agent, please fix the source code.')
   }
 
   /**
@@ -644,8 +648,8 @@ export class CloudAdapter extends BaseAdapter {
   }
 
   /**
-   * Compares the host of `activity.serviceUrl` against the `serviceurl` claim
-   * on the caller's identity. When enabled and the hosts differ (or either
+   * Compares the origin of `activity.serviceUrl` against the `serviceurl` claim
+   * on the caller's identity. When enabled and the origins differ (or either
    * URL is malformed), the request is rejected with HTTP 400; when disabled,
    * the mismatch is logged as a warning.
    *
@@ -669,16 +673,20 @@ export class CloudAdapter extends BaseAdapter {
       return true
     }
 
-    let claimHost: string | undefined
-    let activityHost: string | undefined
+    let claimUrl: URL | undefined
+    let activityUrl: URL | undefined
     try {
-      claimHost = new URL(claimValue).hostname.toLowerCase()
-    } catch { /* invalid */ }
-    try {
-      activityHost = new URL(activity.serviceUrl).hostname.toLowerCase()
-    } catch { /* invalid */ }
+      claimUrl = new URL(claimValue)
+      activityUrl = new URL(activity.serviceUrl)
+    } catch { /* Invalid URLs are treated as mismatches. */ }
 
-    if (claimHost && activityHost && claimHost === activityHost) {
+    // URL normalizes explicitly specified default ports to an empty string.
+    if (
+      claimUrl?.hostname && activityUrl &&
+      claimUrl.protocol === activityUrl.protocol &&
+      claimUrl.hostname.toLowerCase() === activityUrl.hostname.toLowerCase() &&
+      claimUrl.port === activityUrl.port
+    ) {
       return true
     }
 

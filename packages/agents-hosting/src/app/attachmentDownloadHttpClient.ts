@@ -8,7 +8,7 @@ import { debug } from '@microsoft/agents-telemetry'
 import { Errors } from '../errorHelper'
 import { HttpClient, HttpError, HttpResponse } from '../httpClient'
 import { OutboundHostValidator, OutboundUrlPolicy } from '../outboundHostValidator'
-import { getHttpsUrl, hasAllowedOutboundAddresses } from '../utils/outboundUrl'
+import { getHttpUrl, hasAllowedOutboundAddresses } from '../utils/outboundUrl'
 
 const logger = debug('agents:attachmentDownloader')
 const REDIRECT_STATUSES = new Set([300, 301, 302, 303, 307, 308])
@@ -20,8 +20,12 @@ export class AttachmentDownloadHttpClient {
     private readonly hostValidator: OutboundUrlPolicy
   ) {}
 
-  public async get (url: string, headers: Record<string, string> = {}): Promise<HttpResponse<ArrayBuffer> | undefined> {
-    if (!this.hostValidator.enabled) {
+  public async get (
+    url: string,
+    headers: Record<string, string> = {},
+    redirects: 'default' | 'https' | 'same-origin-bearer' = 'default'
+  ): Promise<HttpResponse<ArrayBuffer> | undefined> {
+    if (!this.hostValidator.enabled && redirects === 'default') {
       if (!this.hostValidator.isAllowed(url)) {
         return this.blocked(url)
       }
@@ -29,25 +33,32 @@ export class AttachmentDownloadHttpClient {
     }
 
     let currentUrl = url
-    for (let redirects = 0; ; redirects++) {
-      const parsed = getHttpsUrl(currentUrl)
-      const allowed = parsed && (this.hostValidator instanceof OutboundHostValidator
-        ? await this.hostValidator.isAllowedAsync(parsed)
-        : this.hostValidator.isAllowed(currentUrl) && await hasAllowedOutboundAddresses(parsed))
+    let requestHeaders = headers
+    for (let hop = 0; ; hop++) {
+      const parsed = getHttpUrl(currentUrl)
+      const allowed = parsed && (redirects === 'default' || parsed.protocol === 'https:') &&
+        (this.hostValidator instanceof OutboundHostValidator
+          ? await this.hostValidator.isAllowedAsync(parsed)
+          : parsed.protocol === 'https:' && this.hostValidator.isAllowed(currentUrl) &&
+          (!this.hostValidator.enabled || await hasAllowedOutboundAddresses(parsed)))
       if (!allowed) {
         return this.blocked(currentUrl)
       }
 
-      const requestHeaders = new Headers(redirects === 0 ? headers : undefined)
-      const response = await fetch(currentUrl, { method: 'GET', headers: requestHeaders, redirect: 'manual' })
+      const response = await fetch(currentUrl, { method: 'GET', headers: new Headers(requestHeaders), redirect: 'manual' })
       const location = response.headers.get('location')
+
       if (REDIRECT_STATUSES.has(response.status) && location) {
         await response.body?.cancel()
-        if (redirects >= MAX_REDIRECTS) {
+        if (hop >= MAX_REDIRECTS) {
           throw ExceptionHelper.generateException(Error, Errors.AttachmentDownloadRedirectLimit)
         }
         try {
-          currentUrl = new URL(location, currentUrl).href
+          const next = new URL(location, currentUrl)
+          if (redirects !== 'same-origin-bearer' || next.origin !== parsed.origin) {
+            requestHeaders = {}
+          }
+          currentUrl = next.href
         } catch {
           throw ExceptionHelper.generateException(Error, Errors.AttachmentDownloadInvalidRedirect)
         }
@@ -62,9 +73,11 @@ export class AttachmentDownloadHttpClient {
         headers: response.headers,
         config
       }
+
       if (!response.ok) {
         throw new HttpError(`Request failed with status ${response.status}`, result, config)
       }
+
       return result
     }
   }
