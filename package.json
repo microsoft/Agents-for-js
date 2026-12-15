@@ -83,7 +83,7 @@
     "@rushstack/ts-command-line": {
       "argparse": "2.0.1"
     },
-    "minimatch@>=7 <11.0.1": "11.0.1"
+    "minimatch@>=7 <11.0.10": "11.0.10"
   },
   "overrideComments": {
     "@microsoft/teams.common": {
@@ -92,7 +92,7 @@
     "@rushstack/ts-command-line": {
       "argparse": "Uses argparse 2 to remove the vulnerable sprintf-js dependency chain from API Extractor tooling (#1333). Remove when ts-command-line drops argparse 1 and its sprintf-js dependency."
     },
-    "minimatch@>=7 <11.0.1": "The minimatch override fixes GHSA-g3hv-75wg-m249 in development tools (API Extractor, TypeScript ESLint, and TypeDoc). Their current releases require vulnerable minimatch 10.x. Remove this override when their dependency ranges resolve to a patched version without it."
+    "minimatch@>=7 <11.0.10": "Pins minimatch for API Extractor, TypeScript ESLint, and TypeDoc to address GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, and GHSA-3924-r96c-gp9w. Remove this override when their dependency ranges resolve to a patched version without it."
   },
   "engines": {
     "node": ">=22.0.0"
