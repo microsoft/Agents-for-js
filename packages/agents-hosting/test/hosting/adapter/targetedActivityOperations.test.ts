@@ -145,6 +145,37 @@ describe('targeted activity operations', () => {
   })
 
   describe('delete operations', () => {
+    const targetedReference = {
+      serviceUrl,
+      conversation: { id: 'group' },
+      activityId: 'sent-id',
+      isTargetedActivity: true
+    }
+
+    it('uses the Teams turn for a targeted delete when the reference omits the channel', async (t) => {
+      const { context, requests } = createTurn(t, Channels.Msteams)
+      await context.adapter.deleteActivity(context, targetedReference)
+
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].url, activityUrl + targetedQuery)
+    })
+
+    it('uses the Web Chat turn for a targeted delete when the reference omits the channel', async (t) => {
+      const { context, requests } = createTurn(t, Channels.Webchat)
+      await context.adapter.deleteActivity(context, targetedReference)
+
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].url, activityUrl)
+    })
+
+    it('honors an explicit Web Chat channel on a delete reference during a Teams turn', async (t) => {
+      const { context, requests } = createTurn(t, Channels.Msteams)
+      await context.adapter.deleteActivity(context, { ...targetedReference, channelId: Channels.Webchat })
+
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].url, activityUrl)
+    })
+
     it('deletes a Teams activity by ID with targeting enabled', async (t) => {
       await checkDeleteById(t, Channels.Msteams, true, targetedQuery)
     })
