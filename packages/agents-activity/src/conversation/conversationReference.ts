@@ -47,7 +47,7 @@ export interface ConversationReference {
   serviceUrl?: string | undefined
 
   /**
-   * Set to true if this iperation addresses a targeted Teams activity. This operation flag not persisted.
+   * Set to true to delete a targeted Teams activity. The conversation reference wire schema omits this flag.
    */
   isTargetedActivity?: boolean
 }

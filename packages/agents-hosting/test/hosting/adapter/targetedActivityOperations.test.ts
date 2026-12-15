@@ -182,6 +182,19 @@ describe('targeted activity operations', () => {
       assert.equal(requests.length, 0)
     })
 
+    it('keeps targeting when an adapter forwards a shallow copy of the delete reference', async (t) => {
+      const { context, requests } = createTurn(t)
+      context.onDeleteActivity(async (ctx, reference) => {
+        assert.equal(Object.assign({}, reference).isTargetedActivity, true)
+        await ctx.adapter.deleteActivity(ctx, { ...reference })
+      })
+
+      await context.deleteActivity('sent-id', true)
+
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].url, activityUrl + targetedQuery)
+    })
+
     it('rejects an undefined activity ID before delete hooks run', async (t) => {
       await checkInvalidDeleteId(t, undefined)
     })

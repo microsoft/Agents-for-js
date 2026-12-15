@@ -275,11 +275,14 @@ export class TurnContext {
       reference = this.activity.getConversationReference()
       reference.activityId = idOrReference
       if (isTargetedActivity !== undefined) {
-        // Expose targeting to delete hooks without persisting it with the conversation.
-        Object.defineProperty(reference, 'isTargetedActivity', {
-          value: isTargetedActivity,
-          writable: true,
-          configurable: true
+        reference.isTargetedActivity = isTargetedActivity
+        // Shallow copies carry the operation flag. JSON serialization of this reference omits it.
+        Object.defineProperty(reference, 'toJSON', {
+          value (this: ConversationReference) {
+            const serialized = { ...this }
+            delete serialized.isTargetedActivity
+            return serialized
+          }
         })
       }
     } else {
