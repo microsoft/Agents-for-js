@@ -240,6 +240,7 @@ export class TurnContext {
    * @remarks
    * This can be used to edit previously sent activities, for example to
    * update the content of an adaptive card or change a message.
+   * To update a targeted Teams activity, mark the replacement with the targeted activity treatment.
    */
   async updateActivity (activity: Activity): Promise<void> {
     const newActivity = Activity.fromObject(activity)
@@ -251,16 +252,36 @@ export class TurnContext {
   }
 
   /**
+   * Deletes a previously sent activity by ID, with explicit targeting for Teams.
+   *
+   * @param activityId The ID returned when the activity was sent.
+   * @param isTargetedActivity Set to true to delete a targeted Teams activity.
+   */
+  async deleteActivity (activityId: string, isTargetedActivity: boolean): Promise<void>
+  /**
    * Deletes an activity from the conversation.
    *
    * @param idOrReference The ID of the activity to delete or a conversation reference
    * @returns A promise that resolves when the activity has been deleted
    */
-  async deleteActivity (idOrReference: string | ConversationReference): Promise<void> {
+  async deleteActivity (idOrReference: string | ConversationReference): Promise<void>
+  async deleteActivity (idOrReference: string | ConversationReference, isTargetedActivity?: boolean): Promise<void> {
+    if (isTargetedActivity !== undefined && (typeof idOrReference !== 'string' || !idOrReference.trim())) {
+      throw ExceptionHelper.generateException(TypeError, Errors.ActivityIdRequired)
+    }
+
     let reference: ConversationReference
     if (typeof idOrReference === 'string') {
       reference = this.activity.getConversationReference()
       reference.activityId = idOrReference
+      if (isTargetedActivity !== undefined) {
+        // Expose targeting to delete hooks without persisting it with the conversation.
+        Object.defineProperty(reference, 'isTargetedActivity', {
+          value: isTargetedActivity,
+          writable: true,
+          configurable: true
+        })
+      }
     } else {
       reference = idOrReference
     }

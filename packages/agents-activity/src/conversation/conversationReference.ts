@@ -45,6 +45,11 @@ export interface ConversationReference {
    * The service URL for the conversation. Optional.
    */
   serviceUrl?: string | undefined
+
+  /**
+   * Set to true if this iperation addresses a targeted Teams activity. This operation flag not persisted.
+   */
+  isTargetedActivity?: boolean
 }
 
 /**

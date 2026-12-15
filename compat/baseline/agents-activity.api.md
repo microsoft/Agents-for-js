@@ -621,6 +621,7 @@ export interface ConversationReference {
     locale?: string;
     serviceUrl?: string | undefined;
     user?: ChannelAccount;
+    isTargetedActivity?: boolean;
 }
 
 // @public
