@@ -696,7 +696,13 @@ export class AgentApplication<TState extends TurnState> {
 
     if (!authorized) {
       const managed = trace(AgentApplicationTraceDefinitions.run)
-      managed.record({ authorized, activity: Activity.fromObject(context.activity) })
+      const { activity } = context
+      managed.record({
+        authorized,
+        activityType: activity.type,
+        channelId: activity.channelId,
+        activityName: activity.name,
+      })
       managed.end()
       // We don't log a message here because it is handled by the authorization manager and could cause confusion during mid sign-in operations.
       return false
@@ -792,7 +798,13 @@ export class AgentApplication<TState extends TurnState> {
     loadedState?: TState
   ): Promise<boolean> {
     const managed = trace(AgentApplicationTraceDefinitions.run)
-    managed.record({ authorized: true, activity: Activity.fromObject(context.activity) })
+    const { activity } = context
+    managed.record({
+      authorized: true,
+      activityType: activity.type,
+      channelId: activity.channelId,
+      activityName: activity.name,
+    })
 
     try {
       this.setTurnServices(context)
