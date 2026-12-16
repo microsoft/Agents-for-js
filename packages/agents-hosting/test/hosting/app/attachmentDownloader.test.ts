@@ -10,6 +10,7 @@ import { TurnContext } from '../../../src/turnContext'
 import { TestAdapter } from '../testStubs'
 import { JwtPayload } from 'jsonwebtoken'
 import { ConnectorClient, InputFile, M365AttachmentDownloader, OutboundHostValidator, TurnState } from '../../../src'
+import { HttpError } from '../../../src/httpClient'
 
 function createContext (identity?: JwtPayload) {
   const adapter = new TestAdapter()
@@ -42,37 +43,57 @@ describe('AttachmentDownloader', () => {
     sinon.restore()
   })
 
-  it('uses adapter connection manager token provider when available', async () => {
-    const identity = { appid: 'app-id' } as JwtPayload
+  it('downloads arbitrary HTTPS attachments without requesting or sending connection credentials', async () => {
+    const identity: JwtPayload = { appid: 'app-id' }
     const context = createContext(identity)
     const getAccessToken = sinon.stub().resolves('connection-token')
     const getTokenProviderFromActivity = sinon.stub().returns({ getAccessToken })
-    ;(context.adapter as any).connectionManager = { getTokenProviderFromActivity }
-
+    Object.assign(context.adapter, { connectionManager: { getTokenProviderFromActivity } })
+    context.turnState.set(
+      context.adapter.ConnectorClientKey,
+      ConnectorClient.createClientWithToken(context.activity.serviceUrl!, 'connector-token')
+    )
+    const tokenStub = sinon.stub(MsalTokenProvider.prototype, 'getAccessToken').resolves('fallback-token')
+    const fetchStub = sinon.stub(globalThis, 'fetch').resolves(new Response('contents'))
     const downloader = new AttachmentDownloader()
-    const getStub = sinon.stub().resolves({ data: new ArrayBuffer(1) })
-    ;(downloader as any)._httpClient.get = getStub
 
-    await downloader.downloadFiles(context)
+    const files = await downloader.downloadFiles(context)
 
-    sinon.assert.calledOnceWithExactly(getTokenProviderFromActivity, identity, context.activity)
-    sinon.assert.calledOnceWithExactly(getAccessToken, 'app-id')
-    sinon.assert.calledOnce(getStub)
-    assert.equal(getStub.firstCall.args[1].headers.Authorization, 'Bearer connection-token')
+    assert.equal(files[0].content.toString(), 'contents')
+    sinon.assert.notCalled(getTokenProviderFromActivity)
+    sinon.assert.notCalled(getAccessToken)
+    sinon.assert.notCalled(tokenStub)
+    sinon.assert.calledOnce(fetchStub)
+    assert.equal(fetchStub.firstCall.args[0], context.activity.attachments![0].contentUrl)
+    assert.equal(new Headers(fetchStub.firstCall.args[1]?.headers).get('authorization'), null)
   })
 
-  it('falls back to MSAL token provider when no connection manager is available', async () => {
+  it('downloads without identity or a connection manager and never acquires an MSAL token', async () => {
     const context = createContext()
     const tokenStub = sinon.stub(MsalTokenProvider.prototype, 'getAccessToken').resolves('fallback-token')
-
+    const fetchStub = sinon.stub(globalThis, 'fetch').resolves(new Response('contents'))
     const downloader = new AttachmentDownloader()
-    const getStub = sinon.stub().resolves({ data: new ArrayBuffer(1) })
-    ;(downloader as any)._httpClient.get = getStub
 
-    await downloader.downloadFiles(context)
+    const files = await downloader.downloadFiles(context)
 
-    sinon.assert.calledOnce(tokenStub)
-    assert.equal(getStub.firstCall.args[1].headers.Authorization, 'Bearer fallback-token')
+    assert.equal(files[0].content.toString(), 'contents')
+    sinon.assert.notCalled(tokenStub)
+    sinon.assert.calledOnce(fetchStub)
+    assert.equal(new Headers(fetchStub.firstCall.args[1]?.headers).get('authorization'), null)
+  })
+
+  it('preserves HTTP failures without retrying with agent credentials', async () => {
+    const tokenStub = sinon.stub(MsalTokenProvider.prototype, 'getAccessToken').resolves('fallback-token')
+    const fetchStub = sinon.stub(globalThis, 'fetch').resolves(new Response('forbidden', { status: 403 }))
+
+    await assert.rejects(new AttachmentDownloader().downloadFiles(createContext()), (error: unknown) => {
+      assert.ok(error instanceof HttpError)
+      assert.equal(error.status, 403)
+      return true
+    })
+
+    sinon.assert.calledOnce(fetchStub)
+    sinon.assert.notCalled(tokenStub)
   })
 })
 
@@ -91,7 +112,7 @@ describe('attachment downloader outbound host validation', () => {
     })
     afterEach(() => sinon.restore())
 
-    it('generic downloads a localhost HTTP attachment', async () => {
+    it('generic downloads a localhost HTTP attachment without credentials', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch').resolves(new Response('legacy'))
       const context = createContext()
       context.activity.attachments![0].contentUrl = 'http://localhost/file'
@@ -103,12 +124,12 @@ describe('attachment downloader outbound host validation', () => {
       assert.equal(fetchStub.firstCall.args[1]?.redirect, undefined)
       assert.equal(
         new Headers(fetchStub.firstCall.args[1]?.headers).get('authorization'),
-        'Bearer generic-dummy'
+        null
       )
       sinon.assert.notCalled(lookupStub)
     })
 
-    it('generic stores downloaded bytes and applies its credential policy across redirects', async () => {
+    it('generic stores downloaded bytes without credentials on initial requests or redirects', async () => {
       const fetchStub = sinon.stub(globalThis, 'fetch')
       fetchStub.onFirstCall().resolves(new Response('redirect', { status: 302, headers: { location: '/final' } }))
       fetchStub.onSecondCall().resolves(new Response('contents', { headers: { 'content-type': 'text/plain' } }))
@@ -127,9 +148,52 @@ describe('attachment downloader outbound host validation', () => {
       assert.equal(files[0].contentUrl, context.activity.attachments![0].contentUrl)
       assert.equal(
         new Headers(fetchStub.firstCall.args[1]?.headers).get('authorization'),
-        'Bearer generic-dummy'
+        null
       )
       assert.equal(new Headers(fetchStub.secondCall.args[1]?.headers).get('authorization'), null)
+    })
+
+    it('generic preserves localhost ports and explicit enabled loopback configuration', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch').callsFake(async () => new Response('local'))
+      const context = createContext()
+      context.activity.attachments![0].contentUrl = 'http://localhost:3978/file'
+      const policy = new OutboundHostValidator({
+        enabled: true,
+        includeDefaultMicrosoftHosts: false,
+        hosts: ['localhost'],
+        allowPrivateNetworkAddresses: true,
+        allowHttpForLoopback: true
+      })
+
+      for (const downloader of [new AttachmentDownloader(), new AttachmentDownloader('inputFiles', policy)]) {
+        const files = await downloader.downloadFiles(context)
+        assert.equal(files[0].content.toString(), 'local')
+      }
+
+      sinon.assert.calledTwice(fetchStub)
+      for (const call of fetchStub.getCalls()) {
+        assert.equal(new Headers(call.args[1]?.headers).get('authorization'), null)
+      }
+      sinon.assert.notCalled(lookupStub)
+    })
+
+    it('generic skips localhost lookalikes, URL credentials, and invalid remote URLs', async () => {
+      const fetchStub = sinon.stub(globalThis, 'fetch')
+      const context = createContext()
+      const downloader = new AttachmentDownloader()
+
+      for (const url of [
+        'http://localhost.attacker.example/file',
+        'http://localhost@attacker.example/file',
+        'https://user:password@files.example/file',
+        'https://['
+      ]) {
+        context.activity.attachments![0].contentUrl = url
+        assert.deepEqual(await downloader.downloadFiles(context), [])
+      }
+
+      sinon.assert.notCalled(fetchStub)
+      sinon.assert.notCalled(lookupStub)
     })
 
     it('generic skips a disallowed destination without fetching or storing bytes', async () => {
@@ -393,12 +457,12 @@ describe('attachment downloader outbound host validation', () => {
       new OutboundHostValidator({ enabled: true })
     )
 
-    const result = await (downloader as any).downloadFile({
-      contentType: 'application/octet-stream',
-      contentUrl: 'https://evil.example.com/file'
-    }, 'secret-token')
+    const context = createContext()
+    context.activity.attachments![0].contentUrl = 'https://evil.example.com/file'
 
-    assert.equal(result, undefined)
+    const result = await downloader.downloadFiles(context)
+
+    assert.deepEqual(result, [])
     sinon.assert.notCalled(fetchStub)
   })
 
@@ -412,12 +476,13 @@ describe('attachment downloader outbound host validation', () => {
       new OutboundHostValidator({ enabled: true, hosts: ['files.contoso.com'] })
     )
 
-    const result = await (downloader as any).downloadFile({
-      contentType: 'application/octet-stream',
-      contentUrl: 'https://files.contoso.com/file'
-    }, 'secret-token')
+    const context = createContext()
+    context.activity.attachments![0].contentUrl = 'https://files.contoso.com/file'
 
-    assert.equal(result.content.toString(), 'contents')
+    const result = await downloader.downloadFiles(context)
+
+    assert.equal(result[0].content.toString(), 'contents')
     assert.equal(fetchStub.firstCall.args[1]?.redirect, 'manual')
+    assert.equal(new Headers(fetchStub.firstCall.args[1]?.headers).get('authorization'), null)
   })
 })

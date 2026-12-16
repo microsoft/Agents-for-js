@@ -396,8 +396,19 @@ programmatic or structured configuration. Non-loopback hosts still require HTTPS
 The attachment client applies HTTPS and public-address checks to enabled custom
 `OutboundUrlPolicy` implementations at every hop.
 
-With validation enabled, the generic downloader sends credentials only on the
-first request. It follows up to 50 redirects.
+The generic `AttachmentDownloader` does not acquire or send agent credentials,
+matching the .NET generic downloader. Public and signed HTTPS downloads and
+inline content do not require authentication configuration. HTTP downloads are
+limited to the exact `localhost` hostname, with optional ports; URLs with
+userinfo or localhost-lookalike hostnames are rejected with a warning.
+With validation enabled, it follows up to 50 redirects.
+
+Migration note: generic downloads no longer automatically include the agent's
+bearer token. Applications that depended on this behavior for protected files
+must use a custom `InputFileDownloader` that authenticates only to independently
+trusted, resource-appropriate endpoints. Do not forward agent credentials to
+arbitrary attachment URLs. This change does not alter `M365AttachmentDownloader`
+or add a new authentication setting.
 
 Enforcement remains **disabled by default**. With enforcement disabled, the
 generic downloader uses native `fetch` redirects. Applications already enabling
