@@ -731,7 +731,9 @@ describe('Cosmos client isolation and Agents credential interoperability', () =>
 
   it('logs authentication modes without logging credentials', () => {
     const script = `
-      import { CosmosDbPartitionedStorage } from './packages/agents-hosting-storage-cosmos/src/cosmosDbPartitionedStorage.ts'
+      const { CosmosDbPartitionedStorage } = require(
+        './packages/agents-hosting-storage-cosmos/src/cosmosDbPartitionedStorage.ts'
+      )
 
       const authenticationOptions = [
         { key: 'key-must-remain-private' },
@@ -759,7 +761,7 @@ describe('Cosmos client isolation and Agents credential interoperability', () =>
         })
       }
     `
-    const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], {
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=commonjs', '--eval', script], {
       cwd: process.cwd(),
       env: { ...process.env, DEBUG: 'agents:cosmos-storage:info' },
       encoding: 'utf8',
