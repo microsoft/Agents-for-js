@@ -668,6 +668,62 @@ describe('Application', () => {
     assert.equal(handled, true)
   })
 
+  it('matches the same activity on repeated turns with a /g regex', async () => {
+    let calls = 0
+    app.onActivity(/^message$/g, async () => {
+      calls++
+    })
+
+    for (let turn = 0; turn < 3; turn++) {
+      assert.equal(await app.runInternal(new TurnContext(testAdapter, createTestActivity())), true)
+    }
+
+    assert.equal(calls, 3)
+  })
+
+  it('matches the same message on repeated turns with a /g regex', async () => {
+    const pattern = /^\/yo$/g
+    let calls = 0
+    app.onMessage(pattern, async () => {
+      calls++
+    })
+
+    for (let turn = 0; turn < 3; turn++) {
+      assert.equal(await app.runInternal(new TurnContext(testAdapter, createTestActivity())), true)
+    }
+
+    assert.equal(calls, 3)
+    assert.equal(pattern.lastIndex, 0)
+  })
+
+  it('matches the same activity on repeated turns with a /y regex', async () => {
+    let calls = 0
+    app.onActivity(/^message$/y, async () => {
+      calls++
+    })
+
+    for (let turn = 0; turn < 3; turn++) {
+      assert.equal(await app.runInternal(new TurnContext(testAdapter, createTestActivity())), true)
+    }
+
+    assert.equal(calls, 3)
+  })
+
+  it('matches the same message on repeated turns with a /y regex', async () => {
+    const pattern = /^\/yo$/y
+    let calls = 0
+    app.onMessage(pattern, async () => {
+      calls++
+    })
+
+    for (let turn = 0; turn < 3; turn++) {
+      assert.equal(await app.runInternal(new TurnContext(testAdapter, createTestActivity())), true)
+    }
+
+    assert.equal(calls, 3)
+    assert.equal(pattern.lastIndex, 0)
+  })
+
   it('should ignore sencond message', async () => {
     let timesCalled = 0
 
