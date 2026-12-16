@@ -77,11 +77,12 @@ describe('trace definitions', () => {
       const turnDuration = { record: sinon.stub() }
       sinon.stub(HostingMetrics, 'turnsTotalCounter').value(turnsTotal as any)
       sinon.stub(HostingMetrics, 'turnDuration').value(turnDuration as any)
-      const activity = Activity.fromObject({ type: 'message', channelId: 'msteams', name: 'test-activity' })
 
       const span = endTrace(AgentApplicationTraceDefinitions.run, {
         authorized: true,
-        activity,
+        activityType: 'message',
+        channelId: 'msteams',
+        activityName: 'test-activity',
         routeMatched: true,
       })
       const metricAttributes = {
@@ -109,7 +110,7 @@ describe('trace definitions', () => {
 
       endTrace(AgentApplicationTraceDefinitions.run, {
         authorized: false,
-        activity: Activity.fromObject({ type: 'message' }),
+        activityType: 'message',
         routeMatched: false,
       }, new TypeError('invalid turn'))
 
@@ -126,7 +127,7 @@ describe('trace definitions', () => {
 
       endTrace(AgentApplicationTraceDefinitions.run, {
         authorized: false,
-        activity: Activity.fromObject({ type: 'message' }),
+        activityType: 'message',
         routeMatched: false,
       }, 'invalid turn')
 
@@ -163,7 +164,8 @@ describe('trace definitions', () => {
 
       const span = endTrace(AgentApplicationTraceDefinitions.run, {
         authorized: false,
-        activity: { type: undefined, channelId: null },
+        activityType: undefined,
+        channelId: null,
         routeMatched: false,
       })
       const metricAttributes = {
