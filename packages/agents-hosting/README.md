@@ -162,6 +162,7 @@ Supported canonical path families are:
 - `connectionsMap.<index>.connection`
 - `cloudAdapterOptions.<property>`
 - `outboundHostValidator.<property>`
+- `tokenValidation.allowedCallers`
 - `agentApplication.userAuthorization.handlers.<id>.settings.<property>`
 
 Sources return either `{ format: 'canonical', values }` for canonical string
@@ -299,12 +300,11 @@ app.post('/api/messages', async (req: Request, res: Response) => {
 ## Inbound token issuer validation
 
 Inbound JWT signature, audience, lifetime, and tenant-claim consistency checks
-are always applied. Issuer allow-list validation is opt-in because AgentID
-blueprint identities can use runtime-selected tenant issuers that are not known
-when the host configuration is created.
+are always applied. Configuring specific allowed callers also enables issuer
+validation. Fixed-tenant hosts can enable issuer validation separately.
 
-Enable issuer validation only when every accepted issuer is represented by the
-connection's configured tenant or `issuers` list:
+For a fixed-tenant connection, configure the tenant or trusted issuers, then
+enable issuer validation:
 
 ```dotenv
 validateIssuer=true
@@ -317,6 +317,36 @@ Accepted boolean values are `true`, `false`, `1`, and `0` (case-insensitive,
 with surrounding whitespace ignored). Any other non-empty value causes
 configuration loading to fail with a structured error that identifies the
 configuration source and accepted values.
+
+## Authorizing inbound caller applications
+
+Set `TokenValidation__AllowedCallers__0` to the client ID of an application
+permitted to call this agent. Add another indexed variable for each additional
+caller, or set `TokenValidation__AllowedCallers` to a comma-separated list.
+
+```dotenv
+Connections__serviceConnection__Settings__TenantId=11111111-1111-1111-1111-111111111111
+Connections__serviceConnection__Settings__ClientId=22222222-2222-2222-2222-222222222222
+TokenValidation__AllowedCallers__0=33333333-3333-3333-3333-333333333333
+```
+
+Here the agent receives tokens addressed to `2222…` and accepts Entra calls
+from `3333…`. The SDK checks the verified caller ID (`azp`, falling back to
+`appid` only when absent) case-insensitively. It returns HTTP 401 for an
+unauthorized caller before running the agent. Microsoft first-party Entra apps
+also need an entry. Legacy Azure Bot Service tokens use their service issuer
+and dedicated signing keys and remain eligible without a caller ID.
+
+The policy applies to every inbound audience on the host. In a configuration
+document, use `{ "tokenValidation": { "allowedCallers": ["<caller-client-id>"] } }`.
+Programmatic hosts can supply the same property on `AuthConfiguration`. A
+higher-priority list replaces the entire lower-priority list.
+
+For fixed-tenant agents, omitting the list, supplying an empty array, or
+including `"*"` permits any otherwise valid caller. **Set concrete caller IDs
+when upgrading to restrict access.** Hosts with a `common` or `organizations`
+tenant or authority require concrete IDs at startup. Configure their legitimate
+callers before upgrading, including agents that call back into this host.
 
 ## Outbound request host validation
 

@@ -10,6 +10,8 @@ export { type AuthConfiguration, type ConnectionSettings, type ConnectionSetting
 import { prune } from '../utils'
 import { ExceptionHelper } from '@microsoft/agents-activity'
 import { Errors } from '../errorHelper'
+import { runtimeAllowedCallers, TokenValidationSettings } from './tokenValidation'
+export type { TokenValidationSettings } from './tokenValidation'
 import {
   ConfigurationContext,
   ConfigurationLayer,
@@ -65,6 +67,7 @@ function summarizeAuthConfiguration (authConfig: AuthConfiguration) {
       scope: undefined, // Deprecated, same as scopes, avoid logging duplicate info
       connections: undefined, // Avoid logging nested connections
       connectionsMap: undefined, // Avoid logging nested connections map
+      tokenValidation: undefined, // Host policy is resolved separately from connection settings
     } satisfies NonOptional<AuthConfiguration>)
     return summary
   }, {} as Record<string, AuthConfiguration>)
@@ -108,6 +111,7 @@ const loadEnv = () => {
     connectionsMapEnv.connectionsMap.set(0, { ...DEFAULT_CONNECTION_MAP, connection: key })
   }
   return {
+    tokenValidation: modern.tokenValidation,
     legacyBotFrameworkSettings: configurationLayerSettings(
       loadBotFrameworkEnvironmentConfiguration()
     ),
@@ -150,7 +154,7 @@ function settingsOperation (
   synthesizeFlatConnection = false,
   materializeRequestedConnection = false
 ): AuthOperation {
-  const { connections, connectionsMap, ...flatSettings } = settings
+  const { connections, connectionsMap, tokenValidation: _tokenValidation, ...flatSettings } = settings
   return {
     flatSettings,
     connections,
@@ -396,9 +400,15 @@ function environmentOperation (
     )
 }
 
-function externalOperations (context?: ConfigurationContext) {
+function externalOperations (context?: ConfigurationContext, directPolicy?: TokenValidationSettings) {
   const snapshot = getConfigurationSnapshot(context)
+  const directCallers = runtimeAllowedCallers(directPolicy)
   return {
+    allowedCallers: snapshot.enforce.tokenValidation.allowedCallers ??
+      directCallers ??
+      snapshot.overrideEnvironment.tokenValidation.allowedCallers ??
+      globalEnv.tokenValidation.allowedCallers ??
+      snapshot.fallback.tokenValidation.allowedCallers,
     hasAuth: (['fallback', 'overrideEnvironment', 'enforce'] as const).some(mode =>
       snapshot[mode].connections.size > 0 ||
       snapshot[mode].connectionsMap.size > 0
@@ -409,11 +419,14 @@ function externalOperations (context?: ConfigurationContext) {
   }
 }
 
-function preserveEnvironmentRegistryIdentity (
+function finalizeAuthConfig (
   result: AuthConfiguration,
   external: ReturnType<typeof externalOperations>,
   environmentRegistrySelected: boolean
 ): AuthConfiguration {
+  if (external.allowedCallers !== undefined) {
+    result.tokenValidation = { allowedCallers: Object.freeze([...external.allowedCallers]) }
+  }
   if (external.hasAuth || !environmentRegistrySelected) {
     return result
   }
@@ -486,7 +499,7 @@ export const loadAuthConfigFromEnv = (
     )
     : globalEnv.legacyPrefixSettings
   const external = externalOperations(options?.configurationContext)
-  const result = preserveEnvironmentRegistryIdentity(resolveAuthOperations([
+  const result = finalizeAuthConfig(resolveAuthOperations([
     external.fallback,
     environmentOperation(legacySettings, cnxName),
     external.overrideEnvironment,
@@ -526,7 +539,7 @@ export const loadPrevAuthConfigFromEnv = (
   }
 
   const external = externalOperations(options?.configurationContext)
-  const result = preserveEnvironmentRegistryIdentity(resolveAuthOperations([
+  const result = finalizeAuthConfig(resolveAuthOperations([
     external.fallback,
     environmentOperation(globalEnv.legacyBotFrameworkSettings),
     external.overrideEnvironment,
@@ -572,7 +585,7 @@ export function getAuthConfigWithDefaults (
     globalEnv = loadEnv()
   }
 
-  const external = externalOperations(options?.configurationContext)
+  const external = externalOperations(options?.configurationContext, config?.tokenValidation)
   const operations: AuthOperation[] = [external.fallback]
 
   if (config?.connections?.size) {
@@ -597,7 +610,7 @@ export function getAuthConfigWithDefaults (
   }
   operations.push(external.enforce)
 
-  const result = preserveEnvironmentRegistryIdentity(
+  const result = finalizeAuthConfig(
     resolveAuthOperations(operations),
     external,
     !config?.connections?.size && connectionsEnv.connections.size > 0
