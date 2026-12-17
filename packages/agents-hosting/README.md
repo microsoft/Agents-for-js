@@ -344,9 +344,13 @@ higher-priority list replaces the entire lower-priority list.
 
 For fixed-tenant agents, omitting the list, supplying an empty array, or
 including `"*"` permits any otherwise valid caller. **Set concrete caller IDs
-when upgrading to restrict access.** Hosts with a `common` or `organizations`
-tenant or authority require concrete IDs at startup. Configure their legitimate
-callers before upgrading, including agents that call back into this host.
+when upgrading to restrict access.** Connections that accept inbound tokens
+and use a `common` or `organizations` tenant or authority require concrete
+caller IDs at startup. A connection without a client ID has no inbound audience.
+
+When issuer validation is enabled for a trusted Entra tenant domain such as
+`contoso.onmicrosoft.com`, the SDK can verify the canonical issuer through
+that domain's public or US Government Entra OpenID metadata.
 
 ## Outbound request host validation
 

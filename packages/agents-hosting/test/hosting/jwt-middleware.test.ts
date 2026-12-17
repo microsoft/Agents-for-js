@@ -3,7 +3,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test'
 import sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import { Response, NextFunction } from 'express'
-import { authorizeJWT, buildJwksUri, clearJwksClients, AuthConfiguration, Request } from '../../src'
+import { authorizeJWT, buildJwksUri, clearJwksClients, AuthConfiguration, CloudAdapter, Request } from '../../src'
 import { getAuthorizedAudience, getJwksClient } from '../../src/auth/jwt-middleware'
 
 describe('authorizeJWT', () => {
@@ -322,7 +322,10 @@ describe('authorizeJWT caller authorization', () => {
     connections: new Map([['agent', connection]]),
     tokenValidation: { allowedCallers: ['Trusted-App'] }
   }
-  afterEach(() => sinon.restore())
+  afterEach(() => {
+    clearJwksClients()
+    sinon.restore()
+  })
 
   async function check (claims: jwt.JwtPayload, policy = config) {
     const verified = { aud: 'agent', iss: issuer, tid: tenant, ...claims }
@@ -382,6 +385,67 @@ describe('authorizeJWT caller authorization', () => {
     assert(next.notCalled)
   })
 
+  it('accepts the canonical v2 issuer for a configured tenant domain', async () => {
+    const alias = { ...connection, tenantId: 'contoso.onmicrosoft.com' }
+    const discovery = sinon.stub(globalThis, 'fetch').resolves(globalThis.Response.json({ issuer }))
+    const { next } = await check({ azp: 'trusted-app' }, {
+      ...config, connections: new Map([['agent', alias]])
+    })
+
+    assert(discovery.calledOnceWith('https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0/.well-known/openid-configuration'))
+    assert(next.calledOnce)
+  })
+
+  it('accepts the canonical v1 issuer for a tenant domain in the authority path', async () => {
+    const alias = { ...connection, authorityEndpoint: 'https://login.microsoftonline.com/contoso.onmicrosoft.com' }
+    const v1Issuer = `https://sts.windows.net/${tenant}/`
+    const discovery = sinon.stub(globalThis, 'fetch').resolves(globalThis.Response.json({ issuer: v1Issuer }))
+    const { next } = await check({ iss: v1Issuer, appid: 'trusted-app' }, {
+      ...config, connections: new Map([['agent', alias]])
+    })
+
+    assert(discovery.calledOnceWith('https://login.microsoftonline.com/contoso.onmicrosoft.com/.well-known/openid-configuration'))
+    assert(next.calledOnce)
+  })
+
+  it('rejects a different tenant even when its caller is listed and the host uses a domain', async () => {
+    const alias = { ...connection, tenantId: 'contoso.onmicrosoft.com' }
+    const otherTenant = '87654321-4321-4321-4321-210987654321'
+    const discovery = sinon.stub(globalThis, 'fetch').resolves(globalThis.Response.json({ issuer }))
+    const { res, next } = await check({
+      iss: `https://login.microsoftonline.com/${otherTenant}/v2.0`,
+      tid: otherTenant,
+      azp: 'trusted-app'
+    }, { ...config, connections: new Map([['agent', alias]]) })
+
+    assert(discovery.calledOnce)
+    assert(res.send.calledOnceWith({ 'jwt-auth-error': 'Issuer mismatch' }))
+    assert(next.notCalled)
+  })
+
+  it('rejects alias-based issuer validation when discovery is unavailable', async () => {
+    const alias = { ...connection, tenantId: 'contoso.onmicrosoft.com' }
+    sinon.stub(globalThis, 'fetch').resolves(new globalThis.Response(null, { status: 503 }))
+    const { res, next } = await check({ azp: 'trusted-app' }, {
+      ...config, connections: new Map([['agent', alias]])
+    })
+
+    assert(res.send.calledOnceWith({ 'jwt-auth-error': 'Issuer mismatch' }))
+    assert(next.notCalled)
+  })
+
+  it('does not resolve a tenant alias omitted from an explicit issuer list', async () => {
+    const alias = { ...connection, tenantId: 'contoso.onmicrosoft.com', issuers: ['https://issuer.example'] }
+    const discovery = sinon.stub(globalThis, 'fetch')
+    const { res, next } = await check({ azp: 'trusted-app' }, {
+      ...config, connections: new Map([['agent', alias]])
+    })
+
+    assert(discovery.notCalled)
+    assert(res.send.calledOnceWith({ 'jwt-auth-error': 'Issuer mismatch' }))
+    assert(next.notCalled)
+  })
+
   it('accepts a verified public Bot Framework token without a caller ID', async () => {
     const { next } = await check({ iss: 'https://api.botframework.com' })
     assert(next.calledOnce)
@@ -410,13 +474,27 @@ describe('authorizeJWT caller authorization', () => {
     assert.throws(() => authorizeJWT({ ...connection, connections }), /specific application IDs/)
   })
 
+  it('starts with a fixed inbound audience and a dynamic outbound connection without a client ID', () => {
+    const connections = new Map<string, AuthConfiguration>([
+      ['fixed', connection],
+      ['outbound', { tenantId: 'organizations' }]
+    ])
+    const connectionsMap = [
+      { serviceUrl: 'https://outbound.example', connection: 'outbound' },
+      { serviceUrl: '*', connection: 'fixed' }
+    ]
+    assert.doesNotThrow(() => new CloudAdapter({ ...connection, connections, connectionsMap }))
+  })
+
   it('rejects a wildcard for common in the authority path at startup', () => {
-    const dynamic = { ...config, authority: 'https://login.microsoftonline.com/common' }
-    assert.throws(() => authorizeJWT({ ...dynamic, tokenValidation: { allowedCallers: ['app', '*'] } }), /specific application IDs/)
+    const dynamic = { ...connection, authority: 'https://login.microsoftonline.com/common' }
+    const connections = new Map([['agent', dynamic]])
+    assert.throws(() => authorizeJWT({ connections, tokenValidation: { allowedCallers: ['app', '*'] } }), /specific application IDs/)
   })
 
   it('rejects an empty list on a dynamic tenant at startup', () => {
-    assert.throws(() => authorizeJWT({ tenantId: 'common', tokenValidation: { allowedCallers: [] } }), /specific application IDs/)
+    const connections = new Map([['agent', { ...connection, tenantId: 'common' }]])
+    assert.throws(() => authorizeJWT({ connections, tokenValidation: { allowedCallers: [] } }), /specific application IDs/)
   })
 
   it('checks newly added connections against the dynamic-tenant requirement', async () => {
