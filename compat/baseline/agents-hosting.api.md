@@ -1725,6 +1725,7 @@ export class TurnContext {
     get adapter(): BaseAdapter;
     readonly bufferedReplyActivities: Activity[];
     protected copyTo(context: TurnContext): void;
+    deleteActivity(activityId: string, isTargetedActivity: boolean): Promise<void>;
     deleteActivity(idOrReference: string | ConversationReference): Promise<void>;
     // @deprecated (undocumented)
     getAttachment(attachmentId: string, viewId: string): Promise<NodeJS.ReadableStream>;

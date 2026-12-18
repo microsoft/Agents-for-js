@@ -288,14 +288,21 @@ export class ConnectorClient {
         throw ExceptionHelper.generateException(Error, Errors.ConversationIdAndActivityIdRequired)
       }
       record({ conversationId, activityId })
+      const isTargeted = body.channelId === Channels.Msteams && body.isTargetedActivity()
+      const data = normalizeOutgoingActivity(body)
+      if (isTargeted && data && 'recipient' in data) {
+        // Teams addresses targeted updates by activity ID and rejects a recipient in the body.
+        delete data.recipient
+      }
+
       const config: HttpRequestConfig = {
         method: 'put',
         url: `v3/conversations/${conversationId}/activities/${activityId}`,
         headers: {
           'Content-Type': 'application/json'
         },
-        data: normalizeOutgoingActivity(body),
-        ...(body.channelId === Channels.Msteams && body.isTargetedActivity() ? { params: { isTargetedActivity: 'true' } } : {})
+        data,
+        ...(isTargeted ? { params: { isTargetedActivity: 'true' } } : {})
       }
       const response = await this.executeRequest<ResourceResponse>(config)
       record({ httpStatusCode: response.status?.toString() })
