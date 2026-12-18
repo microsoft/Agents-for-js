@@ -15,14 +15,13 @@
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert'
 import type { AddressInfo } from 'node:net'
-import type { Server } from 'node:http'
-import { ActivityHandler } from '@microsoft/agents-hosting'
+import { createServer, type Server } from 'node:http'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { ActivityHandler, type AuthConfiguration } from '@microsoft/agents-hosting'
 import { startServer as expressStartServer } from '@microsoft/agents-hosting-express'
 import { startServer as fastifyStartServer } from '../src/startServer'
 import type { FastifyInstance } from 'fastify'
 import express from 'express'
-
-const TEST_AUTH_CONFIG = { clientId: 'test-app-id' }
 
 interface Endpoints {
   expressUrl: string
@@ -31,7 +30,7 @@ interface Endpoints {
   fastifyInstance: FastifyInstance
 }
 
-const startBoth = async (): Promise<Endpoints> => {
+const startBoth = async (authConfig: AuthConfiguration): Promise<Endpoints> => {
   // Express: patch listen to capture the assigned port
   let expressPort = 0
   let expressServer: Server | undefined
@@ -51,7 +50,7 @@ const startBoth = async (): Promise<Endpoints> => {
     }
     ;(express.application.listen as unknown as typeof patched) = patched
     try {
-      expressStartServer(new ActivityHandler(), { authConfig: TEST_AUTH_CONFIG })
+      expressStartServer(new ActivityHandler(), { authConfig })
     } catch (e) {
       reject(e)
     }
@@ -59,7 +58,7 @@ const startBoth = async (): Promise<Endpoints> => {
   express.application.listen = originalListen
 
   const fastifyInstance = await fastifyStartServer(new ActivityHandler(), {
-    authConfig: TEST_AUTH_CONFIG,
+    authConfig,
     port: 0
   })
   const fastifyAddr = fastifyInstance.server.address() as AddressInfo
@@ -74,14 +73,52 @@ const startBoth = async (): Promise<Endpoints> => {
 
 describe('Express ↔ Fastify parity', () => {
   let endpoints: Endpoints
+  let keyServer: Server
+  let signedToken: string
 
   before(async () => {
-    endpoints = await startBoth()
+    const tenant = '11111111-1111-1111-1111-111111111111'
+    const issuer = `https://login.microsoftonline.com/${tenant}/v2.0`
+    const clientId = 'test-app-id'
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const key = { ...publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' }
+    keyServer = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ keys: [key] }))
+    })
+    await new Promise<void>(resolve => keyServer.listen(0, '127.0.0.1', resolve))
+    const { port } = keyServer.address() as AddressInfo
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'test' })).toString('base64url')
+    const claims = { iss: issuer, tid: tenant, aud: clientId, azp: 'unlisted', exp: Math.floor(Date.now() / 1000) + 600 }
+    const payload = Buffer.from(JSON.stringify(claims)).toString('base64url')
+    const input = `${header}.${payload}`
+    signedToken = `${input}.${sign('RSA-SHA256', Buffer.from(input), privateKey).toString('base64url')}`
+    endpoints = await startBoth({
+      clientId,
+      tenantId: tenant,
+      authorityEndpoint: `http://127.0.0.1:${port}`,
+      issuers: [issuer],
+      tokenValidation: { allowedCallers: ['listed'] }
+    })
   })
 
   after(async () => {
+    await new Promise<void>(resolve => keyServer.close(() => resolve()))
     await new Promise<void>((resolve) => endpoints.expressServer.close(() => resolve()))
     await endpoints.fastifyInstance.close()
+  })
+
+  it('returns a caller-specific 401 from both hosts for a valid signature and an unlisted caller', async () => {
+    const options = { method: 'POST', headers: { authorization: `Bearer ${signedToken}` } }
+    const [express, fastify] = await Promise.all([
+      fetch(`${endpoints.expressUrl}/api/messages`, options),
+      fetch(`${endpoints.fastifyUrl}/api/messages`, options)
+    ])
+    const denied = { 'jwt-auth-error': 'Caller application is not authorized' }
+    assert.equal(express.status, 401)
+    assert.deepEqual(await express.json(), denied)
+    assert.equal(fastify.status, 401)
+    assert.deepEqual(await fastify.json(), denied)
   })
 
   it('POST /api/messages without Authorization header → 401 with identical jwt-auth-error body', async () => {

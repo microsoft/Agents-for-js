@@ -58,6 +58,53 @@ describe('AuthConfiguration', () => {
   })
 
   describe('loadAuthConfigFromEnv without connection name', () => {
+    it('replaces the caller list across configuration layers and isolates each host', async () => {
+      process.env.TokenValidation__AllowedCallers__0 = 'environment'
+      const scoped = await createConfigurationContext([{
+        mode: 'enforce',
+        source: {
+          name: 'host policy',
+          async load () {
+            return { format: 'document', value: { TokenValidation: { AllowedCallers: ['enforced'] } } }
+          }
+        }
+      }])
+      const direct = { tokenValidation: { allowedCallers: ['direct'] } }
+      const enforced = getAuthConfigWithDefaults(direct, { configurationContext: scoped })
+      const independent = getAuthConfigWithDefaults(direct)
+      assert.deepEqual(enforced.tokenValidation?.allowedCallers, ['enforced'])
+      assert.deepEqual(independent.tokenValidation?.allowedCallers, ['direct'])
+      assert.deepEqual(loadAuthConfigFromEnv().tokenValidation?.allowedCallers, ['environment'])
+      assert.deepEqual(loadPrevAuthConfigFromEnv().tokenValidation?.allowedCallers, ['environment'])
+    })
+
+    it('uses a canonical caller list over the environment without appending callers', async () => {
+      process.env.TokenValidation__AllowedCallers__0 = 'environment'
+      const configurationContext = await createConfigurationContext([{
+        mode: 'overrideEnvironment',
+        source: {
+          name: 'override policy',
+          async load () {
+            return { 'tokenValidation.allowedCallers': 'one,two' }
+          }
+        }
+      }])
+      const resolved = loadAuthConfigFromEnv(undefined, { configurationContext })
+      assert.deepEqual(resolved.tokenValidation?.allowedCallers, ['one', 'two'])
+    })
+
+    it('rejects a non-array caller list in a configuration document', async () => {
+      await assert.rejects(createConfigurationContext([{
+        mode: 'enforce',
+        source: {
+          name: 'invalid policy',
+          async load () {
+            return { format: 'document', value: { TokenValidation: { AllowedCallers: false } } }
+          }
+        }
+      }]), /allowedCallers/)
+    })
+
     it('should load configuration from environment variables', () => {
       const config: AuthConfiguration = loadAuthConfigFromEnv()
       assert.strictEqual(config.tenantId, 'test-tenant-id')

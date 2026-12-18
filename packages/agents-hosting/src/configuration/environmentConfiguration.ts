@@ -54,14 +54,23 @@ export function loadModernEnvironmentConfiguration (
 ): ConfigurationLayer {
   const layer = createConfigurationLayer()
   const indexedHosts = new Map<number, string>()
+  const indexedCallers = new Map<number, string>()
 
   for (const [key, value] of Object.entries(env)) {
+    const parts = key.split('__')
+    const root = parts[0]?.toUpperCase()
+    if (root === 'TOKENVALIDATION' && parts.length > 1 && value !== undefined) {
+      if (parts.length === 3 && parts[1].toLowerCase() === 'allowedcallers' && /^\d+$/.test(parts[2])) {
+        indexedCallers.set(Number(parts[2]), value.trim())
+      } else {
+        setConfigurationValue(layer, ['tokenValidation', ...parts.slice(1)].join('.'), value, key, 'environment')
+      }
+      continue
+    }
     if (!value?.trim()) {
       continue
     }
 
-    const parts = key.split('__')
-    const root = parts[0]?.toUpperCase()
     if (root === CONNECTIONS) {
       bindConnection(layer, parts, value, key, options.reportCloudAdapterDiagnostics === true)
     } else if (root === CONNECTIONS_MAP) {
@@ -96,6 +105,13 @@ export function loadModernEnvironmentConfiguration (
       configured.push(host)
     }
     ;(layer.outboundHostValidator as { hosts?: readonly string[] }).hosts = configured
+  }
+  if (indexedCallers.size > 0) {
+    const callers = [...layer.tokenValidation.allowedCallers ?? []]
+    for (const [, caller] of [...indexedCallers].sort(([a], [b]) => a - b)) {
+      callers.push(caller)
+    }
+    setConfigurationValue(layer, 'tokenValidation.allowedCallers', callers, 'TokenValidation__AllowedCallers', 'environment')
   }
 
   return freezeConfigurationLayer(layer)
