@@ -39,6 +39,21 @@ function createDefaultTurnState<TState extends TurnState> (): TState {
   return new TurnState() as TState
 }
 
+function testRoutePattern (pattern: RegExp, value: string): boolean {
+  if (!pattern.global && !pattern.sticky) {
+    return pattern.test(value)
+  }
+
+  // Each route evaluation starts at zero. Preserve the caller's regex state.
+  const lastIndex = pattern.lastIndex
+  pattern.lastIndex = 0
+  try {
+    return pattern.test(value)
+  } finally {
+    pattern.lastIndex = lastIndex
+  }
+}
+
 type TypingTimerState = {
   timer?: NodeJS.Timeout
   lastSend: Promise<unknown>
@@ -1273,7 +1288,7 @@ export class AgentApplication<TState extends TurnState> {
     } else if (type instanceof RegExp) {
       return (context: TurnContext) => {
         return Promise.resolve(context?.activity?.type
-          ? type.test(context.activity.type) && (!isAgenticRoute || (isAgenticRoute && context.activity.isAgenticRequest()))
+          ? testRoutePattern(type, context.activity.type) && (!isAgenticRoute || (isAgenticRoute && context.activity.isAgenticRequest()))
           : false)
       }
     } else {
@@ -1341,7 +1356,7 @@ export class AgentApplication<TState extends TurnState> {
         if (context?.activity?.type === ActivityTypes.Message &&
           context.activity.text &&
           (!isAgenticRoute || (isAgenticRoute && context.activity.isAgenticRequest()))) {
-          return Promise.resolve(keyword.test(context.activity.text))
+          return Promise.resolve(testRoutePattern(keyword, context.activity.text))
         } else {
           return Promise.resolve(false)
         }
