@@ -769,7 +769,11 @@ export class CloudAdapter extends BaseAdapter {
 
       record({ reference })
 
-      await context.turnState.get(this.ConnectorClientKey).deleteActivity(reference.conversation.id, reference.activityId)
+      const client = context.turnState.get<ConnectorClient>(this.ConnectorClientKey)
+      const isTargeted = reference.isTargetedActivity === true &&
+        (reference.channelId ?? context.activity.channelId) === Channels.Msteams
+
+      await client.deleteActivity(reference.conversation.id, reference.activityId, isTargeted)
     })
   }
 

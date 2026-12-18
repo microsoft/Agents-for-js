@@ -149,6 +149,12 @@ export const Errors: { [key: string]: AgentErrorDefinition } = {
     description: 'conversationId and activityId are required'
   },
 
+  /** Error thrown when a delete operation specifies a missing or blank activity ID. */
+  ActivityIdRequired: {
+    code: -120165,
+    description: 'activityId must be a non-empty string'
+  },
+
   /**
      * Error thrown when serviceUrl must be a non-empty string.
      */

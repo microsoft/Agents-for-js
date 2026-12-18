@@ -618,6 +618,7 @@ export interface ConversationReference {
     agent?: ChannelAccount | undefined | null;
     channelId: string;
     conversation: ConversationAccount;
+    isTargetedActivity?: boolean;
     locale?: string;
     serviceUrl?: string | undefined;
     user?: ChannelAccount;
