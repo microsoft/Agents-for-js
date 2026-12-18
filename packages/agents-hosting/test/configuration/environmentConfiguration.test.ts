@@ -20,6 +20,28 @@ import {
 } from '../../src/configuration/configuration'
 
 describe('environment configuration adapters', () => {
+  it('loads comma-separated and indexed caller IDs in index order', () => {
+    const layer = loadModernEnvironmentConfiguration({
+      TokenValidation__AllowedCallers: 'one, two',
+      TokenValidation__AllowedCallers__2: 'four',
+      TokenValidation__AllowedCallers__0: 'three'
+    })
+    assert.deepEqual(layer.tokenValidation.allowedCallers, ['one', 'two', 'three', 'four'])
+    assert(Object.isFrozen(layer.tokenValidation.allowedCallers))
+  })
+
+  it('fails configuration for an empty indexed caller', () => {
+    assert.throws(() => loadModernEnvironmentConfiguration({ TokenValidation__AllowedCallers__0: ' ' }), /allowedCallers/)
+  })
+
+  it('rejects an invalid caller index', () => {
+    assert.throws(() => loadModernEnvironmentConfiguration({ TokenValidation__AllowedCallers__x: 'caller' }), /allowedCallers/i)
+  })
+
+  it('rejects a malformed comma-separated caller list', () => {
+    assert.throws(() => loadModernEnvironmentConfiguration({ TokenValidation__AllowedCallers: 'one,,two' }), /allowedCallers/)
+  })
+
   async function captureDiagnostics (fn: () => void): Promise<string> {
     const debugModule = await import('debug')
     const previous = (debugModule.default as any).disable()

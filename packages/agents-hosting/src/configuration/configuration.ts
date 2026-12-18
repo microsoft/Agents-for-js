@@ -5,6 +5,7 @@
 
 import { ExceptionHelper } from '@microsoft/agents-activity'
 import { Errors } from '../errorHelper'
+import { TokenValidationSettings, validateAllowedCallers } from '../auth/tokenValidation'
 import { parseBooleanEnv, suggestClosest } from '../utils/env'
 import {
   ConfigurationDocument,
@@ -34,6 +35,7 @@ export type OutboundHostValidatorConfigurationPatch = Partial<{
 export type AuthorizationHandlerPatch = Record<string, unknown>
 
 export interface ConfigurationLayer {
+  readonly tokenValidation: Readonly<TokenValidationSettings>
   readonly connections: ReadonlyMap<string, Readonly<{
     id: string
     settings: Readonly<AuthConnectionPatch>
@@ -223,6 +225,7 @@ function asList (value: string): string[] {
 
 export function createConfigurationLayer (): ConfigurationLayer {
   return {
+    tokenValidation: {},
     connections: new Map(),
     connectionsMap: new Map(),
     cloudAdapterOptions: {},
@@ -245,6 +248,7 @@ function emptySnapshot (): ConfigurationSnapshot {
 
 export function freezeConfigurationLayer (layer: ConfigurationLayer): ConfigurationLayer {
   return Object.freeze({
+    tokenValidation: freezeRecord({ ...layer.tokenValidation }),
     connections: new Map([...layer.connections].map(([lookup, connection]) => [
       lookup,
       Object.freeze({
@@ -301,6 +305,7 @@ export function mergeConfigurationLayers (
       })
     }
     Object.assign(merged.cloudAdapterOptions, layer.cloudAdapterOptions)
+    Object.assign(merged.tokenValidation, layer.tokenValidation)
     Object.assign(merged.outboundHostValidator, layer.outboundHostValidator)
 
     const mergedHandlers = merged.agentApplication.userAuthorization.handlers
@@ -333,6 +338,7 @@ function freezeRecord<T extends Record<string, unknown>> (record: T): Readonly<T
 }
 
 const canonicalRoots = [
+  'tokenValidation',
   'connections',
   'connectionsMap',
   'cloudAdapterOptions',
@@ -354,6 +360,11 @@ export function suggestConfigurationPath (path: string): string | undefined {
   let suggested: string[] | undefined
   if (parts.length === 1) {
     suggested = [root]
+  } else if (root === 'tokenValidation' && parts.length === 2) {
+    const property = findCanonicalSegment(parts[1], ['allowedCallers'])
+    if (property) {
+      suggested = [root, property]
+    }
   } else if (root === 'connections' && parts.length === 3) {
     const settings = findCanonicalSegment(parts[2], ['settings'])
     if (settings) {
@@ -564,6 +575,13 @@ export function setConfigurationValue (
 ): void {
   const parts = path.split('.')
   const authConnectionMatch = /^connections\.(.+)\.settings\.([^.]+)$/.exec(path)
+  if (parts.length === 2 && parts[0] === 'tokenValidation' && parts[1].toLowerCase() === 'allowedcallers') {
+    const ids = typeof rawValue === 'string' && format !== 'document'
+      ? rawValue.split(',').map(id => id.trim())
+      : rawValue
+    ;(target.tokenValidation as TokenValidationSettings).allowedCallers = validateAllowedCallers(ids, sourceName)
+    return
+  }
   if (authConnectionMatch) {
     const [, id, property] = authConnectionMatch
     validateDynamicSegment(id, path, sourceName)
@@ -714,6 +732,9 @@ function compileDocument (
 ): void {
   for (const [section, sectionValue] of uniqueEntries(document, '', sourceName)) {
     switch (section.toLowerCase()) {
+      case 'tokenvalidation':
+        compileDocumentLeafObject(target, sectionValue, section, sourceName, 'tokenValidation')
+        break
       case 'connections':
         compileDocumentConnections(target, sectionValue, section, sourceName)
         break

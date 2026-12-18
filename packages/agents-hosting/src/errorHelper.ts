@@ -1306,6 +1306,16 @@ export const Errors: { [key: string]: AgentErrorDefinition } = {
     description: 'Tenant mismatch'
   },
 
+  JwtCallerNotAllowed: {
+    code: -120841,
+    description: 'Caller application is not authorized'
+  },
+
+  DynamicTenantCallersRequired: {
+    code: -120842,
+    description: 'Dynamic tenant connections require specific application IDs in TokenValidation.AllowedCallers.'
+  },
+
   // ============================================================================
   // Adaptive Cards Errors (-120950 to -120980)
   // ============================================================================

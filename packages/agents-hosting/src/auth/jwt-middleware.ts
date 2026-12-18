@@ -4,6 +4,8 @@
  */
 
 import { AuthConfiguration } from './authConfiguration'
+import { MemoryCache } from './MemoryCache'
+import { runtimeAllowedCallers } from './tokenValidation'
 import { getDefaultIssuers, resolveAuthority } from './settings'
 import { Request } from './request'
 import { WebResponse, NextFunction } from '../interfaces/webResponse'
@@ -16,6 +18,10 @@ import { debug } from '@microsoft/agents-telemetry'
 const logger = debug('agents:jwt-middleware')
 const jwksClients = new Map<string, JwksClient>()
 const maxJwksClients = 100
+const tenantIssuerCache = new MemoryCache<Promise<string | undefined>>()
+const issuerMetadataTimeoutMs = 5000
+const issuerCacheTtlSeconds = 300
+const issuerLookupTtlSeconds = 10
 const authorizedAudience = Symbol('authorizedAudience')
 
 interface AuthorizedRequest extends Request {
@@ -37,10 +43,11 @@ export function getAuthorizedAudience (req: Request): string | undefined {
 }
 
 /**
- * Clears process-wide JWKS clients.
+ * Clears process-wide JWKS clients and cached issuer metadata.
  */
 export function clearJwksClients (): void {
   jwksClients.clear()
+  tenantIssuerCache.clear()
 }
 
 /**
@@ -153,6 +160,17 @@ function isMultiTenant (authConfig: AuthConfiguration): boolean {
   return tenant === 'common' || tenant === 'organizations'
 }
 
+function requireFixedTenantWithoutCallerPolicy (connection: AuthConfiguration): void {
+  if (inboundAudience(connection) && isMultiTenant(connection)) {
+    throw ExceptionHelper.generateException(TypeError, Errors.DynamicTenantCallersRequired)
+  }
+}
+
+function inboundAudience (connection: AuthConfiguration): string | undefined {
+  const { clientId } = connection
+  return typeof clientId === 'string' && clientId.trim() ? clientId : undefined
+}
+
 /**
  * Determines whether `iss` is a canonical Entra issuer that may be accepted for a multi-tenant
  * connection. The issuer must carry a concrete tenant GUID and, for cloud-specific v2 issuers,
@@ -176,21 +194,27 @@ function isAcceptableTenantIssuer (iss: string, authConfig: AuthConfiguration): 
  * tenants in a cloud) with a matching audience would be accepted, enabling a cross-tenant
  * authentication bypass for multi-tenant app registrations.
  *
- * For single-tenant connections the issuer must be in the connection's allow-list. For multi-tenant
+ * For single-tenant connections the issuer must match a listed issuer or the canonical issuer
+ * published for a listed tenant domain. For multi-tenant
  * ("blueprint") connections, where the calling tenant is unknown at configuration time, any
  * canonical Entra issuer for the configured cloud is also accepted; the token's tenant is then
  * bound to its `tid` claim by {@link validateTenantBinding} and ultimately anchored by the
  * signature and audience (clientId) checks.
- * @param iss The token issuer claim (from the decoded payload).
+ * @param iss The token issuer claim from the verified payload.
  * @param authConfig The matched connection configuration.
  * @throws When the issuer is missing, non-string, or not acceptable for the connection.
  */
-function validateIssuer (iss: unknown, authConfig: AuthConfiguration): void {
+async function validateIssuer (iss: unknown, authConfig: AuthConfiguration): Promise<void> {
   if (typeof iss === 'string') {
-    if (getValidIssuers(authConfig).includes(iss.toLowerCase())) {
+    const validIssuers = getValidIssuers(authConfig)
+    if (validIssuers.includes(iss.toLowerCase())) {
       return
     }
     if (isMultiTenant(authConfig) && isAcceptableTenantIssuer(iss, authConfig)) {
+      return
+    }
+    const metadataUrl = getAliasIssuerMetadataUrl(iss, authConfig, validIssuers)
+    if (metadataUrl && await readTenantIssuer(metadataUrl) === iss.toLowerCase()) {
       return
     }
   }
@@ -205,6 +229,59 @@ function validateIssuer (iss: unknown, authConfig: AuthConfiguration): void {
  * be compared to the GUID `tid` claim and is therefore left unbound.
  */
 const ENTRA_TENANT_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const TENANT_DOMAIN = /^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?$/i
+
+function getAliasIssuerMetadataUrl (
+  iss: string,
+  config: AuthConfiguration,
+  validIssuers: readonly string[]
+): string | undefined {
+  const tenant = getEffectiveTenant(config)?.toLowerCase()
+  const tokenIssuer = getEntraIssuerInfo(iss)
+  if (!tenant || !TENANT_DOMAIN.test(tenant) || !tokenIssuer) {
+    return undefined
+  }
+
+  const authority = new URL(getAuthority(config) ?? 'https://login.microsoftonline.com')
+  const publicCloud = authority.origin === 'https://login.microsoftonline.com'
+  const govCloud = authority.origin === 'https://login.microsoftonline.us'
+  if ((!publicCloud && !govCloud) || (tokenIssuer.gov !== undefined && tokenIssuer.gov !== govCloud)) {
+    return undefined
+  }
+
+  // Discover only a configured alias, and preserve any explicit issuer restrictions.
+  const v2 = tokenIssuer.gov !== undefined
+  const aliasIssuer = v2
+    ? `${authority.origin}/${tenant}/v2.0`
+    : `https://sts.windows.net/${tenant}/`
+  if (validIssuers.includes(aliasIssuer)) {
+    return `${authority.origin}/${tenant}${v2 ? '/v2.0' : ''}/.well-known/openid-configuration`
+  }
+}
+
+function readTenantIssuer (metadataUrl: string): Promise<string | undefined> {
+  const cached = tenantIssuerCache.get(metadataUrl)
+  if (cached) {
+    return cached
+  }
+
+  const lookup = fetch(metadataUrl, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(issuerMetadataTimeoutMs)
+  }).then(async response => {
+    if (!response.ok) {
+      return undefined
+    }
+    const metadata = await response.json() as { issuer?: unknown } | null
+    const issuer = typeof metadata?.issuer === 'string' ? metadata.issuer.toLowerCase() : undefined
+    if (issuer && getEntraIssuerInfo(issuer) && tenantIssuerCache.get(metadataUrl) === lookup) {
+      tenantIssuerCache.set(metadataUrl, lookup, issuerCacheTtlSeconds)
+    }
+    return issuer
+  }).catch(() => undefined)
+  tenantIssuerCache.set(metadataUrl, lookup, issuerLookupTtlSeconds)
+  return lookup
+}
 
 /**
  * Cloud-affinity metadata for a recognised Entra issuer.
@@ -285,6 +362,15 @@ function validateTenantBinding (iss: unknown, tid: unknown): void {
   }
 }
 
+function botFrameworkKeys (iss: unknown): string | undefined {
+  switch (typeof iss === 'string' ? iss.toLowerCase() : '') {
+    case 'https://api.botframework.com':
+      return 'https://login.botframework.com/v1/.well-known/keys'
+    case 'https://api.botframework.us':
+      return 'https://login.botframework.azure.us/v1/.well-known/keys'
+  }
+}
+
 /**
  * Builds the JWKS URI for the given token issuer and auth configuration.
  * @param iss The token issuer claim.
@@ -292,14 +378,8 @@ function validateTenantBinding (iss: unknown, tid: unknown): void {
  * @returns The JWKS URI string.
  */
 export function buildJwksUri (iss: string, authConfig: AuthConfiguration): string {
-  switch (typeof iss === 'string' ? iss.toLowerCase() : '') {
-    case 'https://api.botframework.com':
-      return 'https://login.botframework.com/v1/.well-known/keys'
-    case 'https://api.botframework.us':
-      return 'https://login.botframework.azure.us/v1/.well-known/keys'
-    default:
-      return `${resolveAuthority(authConfig.authorityEndpoint ?? authConfig.authority, authConfig.tenantId)}/discovery/v2.0/keys`
-  }
+  return botFrameworkKeys(iss) ??
+    `${resolveAuthority(authConfig.authorityEndpoint ?? authConfig.authority, authConfig.tenantId)}/discovery/v2.0/keys`
 }
 
 export function getJwksClient (jwksUri: string): JwksClient {
@@ -326,9 +406,14 @@ export function getJwksClient (jwksUri: string): JwksClient {
  * Verifies the JWT token.
  * @param raw The raw JWT token.
  * @param config The authentication configuration.
+ * @param allowedCallers The normalized host policy, when specific callers are required.
  * @returns A promise that resolves to the verified payload and matched configured audience.
  */
-const verifyToken = async (raw: string, config: AuthConfiguration): Promise<VerifiedToken> => {
+const verifyToken = async (
+  raw: string,
+  config: AuthConfiguration,
+  allowedCallers: ReadonlySet<string> | undefined
+): Promise<VerifiedToken> => {
   const payload = jwt.decode(raw) as JwtPayload
   logger.debug('jwt.decode ', JSON.stringify(payload))
 
@@ -341,11 +426,10 @@ const verifyToken = async (raw: string, config: AuthConfiguration): Promise<Veri
       ? [payload.aud]
       : []
 
-  const matchingEntry = config.connections && config.connections.size > 0
-    ? [...config.connections.entries()].find(([_, configuration]) =>
-        typeof configuration.clientId === 'string' && audiences.includes(configuration.clientId)
-      )
-    : undefined
+  const matchingEntry = [...config.connections?.entries() ?? []].find(([_, connection]) => {
+    const audience = inboundAudience(connection)
+    return audience !== undefined && audiences.includes(audience)
+  })
 
   if (!matchingEntry) {
     const err = ExceptionHelper.generateException(Error, Errors.JwtAudienceMismatch)
@@ -354,6 +438,10 @@ const verifyToken = async (raw: string, config: AuthConfiguration): Promise<Veri
   }
 
   const [key, authConfig] = matchingEntry
+  // The public connection registry can change after middleware construction.
+  if (!allowedCallers) {
+    requireFixedTenantWithoutCallerPolicy(authConfig)
+  }
   logger.debug(`Audience found at key: ${key}`)
 
   const issuer = typeof payload.iss === 'string' ? payload.iss : ''
@@ -393,10 +481,17 @@ const verifyToken = async (raw: string, config: AuthConfiguration): Promise<Veri
       resolve(user as JwtPayload)
     })
   })
-  if (authConfig.validateIssuer) {
-    validateIssuer(verifiedPayload.iss, authConfig)
+  if (allowedCallers || authConfig.validateIssuer) {
+    await validateIssuer(verifiedPayload.iss, authConfig)
   }
   validateTenantBinding(verifiedPayload.iss, verifiedPayload.tid)
+
+  if (allowedCallers && !botFrameworkKeys(verifiedPayload.iss)) {
+    const caller = Object.hasOwn(verifiedPayload, 'azp') ? verifiedPayload.azp : verifiedPayload.appid
+    if (typeof caller !== 'string' || !allowedCallers.has(caller.toLowerCase())) {
+      throw ExceptionHelper.generateException(Error, Errors.JwtCallerNotAllowed)
+    }
+  }
   return {
     payload: verifiedPayload,
     audience: authConfig.clientId!
@@ -474,6 +569,15 @@ function extractBearerToken (authorization: string | string[] | undefined): stri
  * @returns An Express middleware function.
  */
 export const authorizeJWT = (authConfig: AuthConfiguration) => {
+  const ids = runtimeAllowedCallers(authConfig.tokenValidation)
+  const allowedCallers = ids?.length && !ids.includes('*')
+    ? new Set(ids.map(id => id.toLowerCase()))
+    : undefined
+
+  if (!allowedCallers) {
+    authConfig.connections?.forEach(requireFixedTenantWithoutCallerPolicy)
+  }
+
   return async function (req: Request, res: WebResponse, next: NextFunction) {
     let failed = false
     logger.debug('authorizing jwt')
@@ -485,7 +589,7 @@ export const authorizeJWT = (authConfig: AuthConfiguration) => {
       const token = extractBearerToken(req.headers.authorization)
       if (token) {
         try {
-          const verifiedToken = await verifyToken(token, authConfig)
+          const verifiedToken = await verifyToken(token, authConfig, allowedCallers)
           logger.debug('token verified for ', verifiedToken.payload)
           req.user = verifiedToken.payload
           const authorizedRequest = req as AuthorizedRequest
@@ -509,7 +613,7 @@ export const authorizeJWT = (authConfig: AuthConfiguration) => {
         logger.warn('malformed authorization header')
         res.status(401).send({ 'jwt-auth-error': 'invalid authorization header' })
       } else {
-        if (!authConfig.clientId && process.env.NODE_ENV !== 'production') {
+        if (!allowedCallers && !authConfig.clientId && process.env.NODE_ENV !== 'production') {
           logger.info('using anonymous auth')
           req.user = { name: 'anonymous' }
         } else {

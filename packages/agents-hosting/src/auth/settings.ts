@@ -5,6 +5,7 @@
 
 import { debug } from '@microsoft/agents-telemetry'
 import { ExceptionHelper } from '@microsoft/agents-activity'
+import { TokenValidationSettings } from './tokenValidation'
 import { Errors } from '../errorHelper'
 import type { MsalConnectionSettings } from './msal/msalConnectionSettings'
 import type { SidecarConnectionSettings } from './sidecar/sidecarConnectionSettings'
@@ -36,7 +37,7 @@ export interface ConnectionMapItem {
 export const DEFAULT_CONNECTION_MAP: ConnectionMapItem = { serviceUrl: '*', connection: DEFAULT_CONNECTION }
 
 /** Property names accepted as connection-level settings. */
-export type ConnectionKeys = keyof Omit<AuthConfiguration, 'connections' | 'connectionsMap'>
+export type ConnectionKeys = keyof ConnectionSettings
 /** Property names accepted in a connection-map entry. */
 export type ConnectionMapKeys = keyof ConnectionMapItem
 
@@ -173,7 +174,8 @@ export interface ConnectionSettingsBase {
    * Whether to validate the token issuer against {@link issuers}.
    *
    * @remarks
-   * Disabled by default for backward compatibility. Tenant-to-issuer binding is always applied
+   * Enabled when the host requires specific caller application IDs. Otherwise this defaults
+   * to disabled for backward compatibility. Tenant-to-issuer binding is always applied
    * independently when both claims contain comparable tenant GUIDs. Environment configuration
    * accepts `true`, `false`, `1`, and `0` case-insensitively with surrounding whitespace ignored.
    * Any other non-empty value fails configuration loading.
@@ -267,6 +269,9 @@ export interface ConnectionSettings extends MsalConnectionSettings, SidecarConne
  * its provider.
  */
 export interface AuthConfiguration extends ConnectionSettings {
+  /** Host-wide policy for incoming tokens, shared by all named connections. */
+  tokenValidation?: TokenValidationSettings
+
   /**
    * The connection registry: a map of connection name to that connection's settings.
    *

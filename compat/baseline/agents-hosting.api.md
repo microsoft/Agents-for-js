@@ -408,6 +408,7 @@ export interface AudioCard {
 export interface AuthConfiguration extends ConnectionSettings {
     connections?: Map<string, AuthConfiguration>;
     connectionsMap?: ConnectionMapItem[];
+    tokenValidation?: TokenValidationSettings;
 }
 
 // @public
@@ -1684,6 +1685,11 @@ export interface TokenStatus {
     connectionName: string;
     hasToken: boolean;
     serviceProviderDisplayName: string;
+}
+
+// @public
+export interface TokenValidationSettings {
+    allowedCallers?: readonly string[];
 }
 
 // @public

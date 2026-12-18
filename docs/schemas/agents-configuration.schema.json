@@ -6,6 +6,20 @@
   "x-agents-status": "proposed",
   "type": "object",
   "properties": {
+    "tokenValidation": {
+      "type": "object",
+      "properties": {
+        "allowedCallers": {
+          "description": "Host-wide list of trusted inbound application IDs. Dynamic tenants require concrete IDs. Fixed tenants permit an empty list or an exact wildcard.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:\\*|[^\\s,*]+)$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "connections": {
       "description": "Named authentication connections.",
       "type": "object",
