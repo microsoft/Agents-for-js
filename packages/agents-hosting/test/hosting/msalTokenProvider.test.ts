@@ -557,6 +557,7 @@ describe('MsalTokenProvider', () => {
 
   it('should call the right authority for multi-tenant setups based on incoming message', async () => {
     const adapter = new CloudAdapter({
+      tokenValidation: { allowedCallers: ['blueprint-caller'] },
       clientId: 'client-id',
       tenantId: 'common',
       clientSecret: 'client-secret',
@@ -607,6 +608,7 @@ describe('MsalTokenProvider', () => {
 
   it('should properly handle common with custom authority url as tenantId based on incoming message', async () => {
     const adapter = new CloudAdapter({
+      tokenValidation: { allowedCallers: ['blueprint-caller'] },
       clientId: 'client-id',
       tenantId: 'common',
       clientSecret: 'client-secret',
@@ -657,6 +659,7 @@ describe('MsalTokenProvider', () => {
 
   it('should call the common/multi-tenant authority based on incoming message', async () => {
     const adapter = new CloudAdapter({
+      tokenValidation: { allowedCallers: ['blueprint-caller'] },
       clientId: 'client-id',
       tenantId: 'common',
       clientSecret: 'client-secret',
