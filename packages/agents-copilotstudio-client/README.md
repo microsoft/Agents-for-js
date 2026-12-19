@@ -9,6 +9,22 @@ This package provides exports for CommonJS and ES6 modules, and also a bundle to
 > [!NOTE]
 > The Client needs to be initialized with a valid JWT Token.
 
+## Important considerations
+
+Environment-based routing accepts GUIDs, `Default-`-prefixed IDs, and safe mock IDs
+containing ASCII letters, digits, and hyphens. URL delimiters and other characters
+are rejected before any authenticated request.
+
+Experimental endpoint routing remains disabled by default. When enabled, response-header
+targets must use HTTPS and the selected cloud's Power Platform API host or a subdomain,
+with the same port and no credentials or fragment. Sovereign clouds use their own API
+namespace; custom clouds use the configured API host or origin. Invalid targets raise
+an error without changing the connection settings.
+
+Explicitly configured `directConnectUrl` values remain caller-trusted and bypass these
+environment and experimental-target checks, including deliberate HTTP localhost test
+endpoints. Do not populate this setting from untrusted input.
+
 ## Installation
 
 To install the package, use npm or yarn:

@@ -204,10 +204,24 @@ function getEnvironmentEndpoint (
 
   const normalizedResourceId = environmentId.toLowerCase().replaceAll('-', '')
   const idSuffixLength = getIdSuffixLength(cloud)
+  if (!/^[a-z0-9]+$/.test(normalizedResourceId)) {
+    throw ExceptionHelper.generateException(Error, Errors.InvalidEnvironmentId)
+  }
+
   const hexPrefix = normalizedResourceId.substring(0, normalizedResourceId.length - idSuffixLength)
   const hexSuffix = normalizedResourceId.substring(normalizedResourceId.length - idSuffixLength)
+  const expectedHost = `${hexPrefix}.${hexSuffix}.environment.${getEndpointSuffix(cloud, cloudBaseAddress)}`
+  let endpoint: URL
+  try {
+    endpoint = new URL(`https://${expectedHost}`)
+  } catch {
+    throw ExceptionHelper.generateException(Error, Errors.InvalidCustomPowerPlatformCloud)
+  }
+  if (endpoint.host !== expectedHost) {
+    throw ExceptionHelper.generateException(Error, Errors.InvalidEnvironmentId)
+  }
 
-  return new URL(`https://${hexPrefix}.${hexSuffix}.environment.${getEndpointSuffix(cloud, cloudBaseAddress)}`)
+  return endpoint
 }
 
 function getEndpointSuffix (
@@ -245,10 +259,29 @@ function getEndpointSuffix (
     case PowerPlatformCloud.Rx:
       return 'api.powerplatform.microsoft.scloud'
     case PowerPlatformCloud.Other:
-      return cloudBaseAddress
+      return getCustomEndpointHost(cloudBaseAddress)
     default:
       throw ExceptionHelper.generateException(Error, Errors.InvalidClusterCategory, undefined, { category })
   }
+}
+
+function getCustomEndpointHost (cloudBaseAddress: string): string {
+  let endpoint: URL
+  try {
+    endpoint = new URL(cloudBaseAddress.startsWith('http') ? cloudBaseAddress : `https://${cloudBaseAddress}`)
+  } catch {
+    throw ExceptionHelper.generateException(Error, Errors.InvalidCustomPowerPlatformCloud)
+  }
+
+  if (
+    (endpoint.protocol !== 'https:' && endpoint.protocol !== 'http:') ||
+    endpoint.username || endpoint.password || endpoint.hash || endpoint.search ||
+    endpoint.pathname !== '/'
+  ) {
+    throw ExceptionHelper.generateException(Error, Errors.InvalidCustomPowerPlatformCloud)
+  }
+
+  return endpoint.host
 }
 
 function getIdSuffixLength (cloud: PowerPlatformCloud): number {

@@ -5,7 +5,7 @@
 
 import { createEventSource, EventSourceClient, EventSourceMessage, EventSourceOptions } from 'eventsource-client'
 import { ConnectionSettings } from './connectionSettings'
-import { getCopilotStudioConnectionUrl, getCopilotStudioSubscribeUrl } from './powerPlatformEnvironment'
+import { getCopilotStudioConnectionUrl, getCopilotStudioSubscribeUrl, getTokenAudience } from './powerPlatformEnvironment'
 import { Activity, ActivityTypes, ConversationAccount, ExceptionHelper } from '@microsoft/agents-activity'
 import { ExecuteTurnRequest } from './executeTurnRequest'
 import { debug, pseudonymizeConversationId, redactString, redactUrl, redactDiagnosticObject, trace } from '@microsoft/agents-telemetry'
@@ -17,6 +17,7 @@ import { SubscribeEvent } from './subscribeEvent'
 import { CopilotStudioClientTraceDefinitions } from './observability'
 import { Errors } from './errorHelper'
 import { AgentType } from './agentType'
+import { PowerPlatformCloud } from './powerPlatformCloud'
 import { ConversationEndpoints, ConversationOperation, discoverConversationEndpoints, getConversationEndpointsDiscoveryUrl } from './conversationEndpointDiscovery'
 
 const logger = debug('copilot-studio:client')
@@ -283,8 +284,26 @@ export class CopilotStudioClient {
     if (this.settings.useExperimentalEndpoint && !this.settings.directConnectUrl?.trim()) {
       const islandExperimentalUrl = responseHeaders?.get(CopilotStudioClient.islandExperimentalUrlHeaderKey)
       if (islandExperimentalUrl) {
-        this.settings.directConnectUrl = islandExperimentalUrl
-        logger.debug(`Island Experimental URL: ${redactUrl(islandExperimentalUrl)}`)
+        let endpoint: URL
+        try {
+          endpoint = new URL(islandExperimentalUrl)
+        } catch {
+          throw ExceptionHelper.generateException(Error, Errors.InvalidExperimentalEndpoint)
+        }
+
+        const cloudEndpoint = new URL(getTokenAudience(this.settings, PowerPlatformCloud.Prod))
+        if (
+          endpoint.protocol !== 'https:' ||
+          endpoint.username || endpoint.password || endpoint.hash ||
+          endpoint.port !== cloudEndpoint.port ||
+          (endpoint.hostname !== cloudEndpoint.hostname &&
+            !endpoint.hostname.endsWith(`.${cloudEndpoint.hostname}`))
+        ) {
+          throw ExceptionHelper.generateException(Error, Errors.InvalidExperimentalEndpoint)
+        }
+
+        this.settings.directConnectUrl = endpoint.href
+        logger.debug(`Island Experimental URL: ${redactUrl(endpoint.href)}`)
       }
     }
 
@@ -328,7 +347,15 @@ export class CopilotStudioClient {
           setRequestError(failedResponseError)
           throw failedResponseError
         }
-        this.processResponseHeaders(response.headers)
+        try {
+          this.processResponseHeaders(response.headers)
+        } catch (error) {
+          if (error instanceof Error) {
+            hasFailedResponse = true
+            setRequestError(error)
+          }
+          throw error
+        }
         return response
       }
     }

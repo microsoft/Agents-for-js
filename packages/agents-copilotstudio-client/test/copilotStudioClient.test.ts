@@ -5,6 +5,7 @@ import {
   AgentType,
   ConnectionSettings,
   CopilotStudioClient,
+  getCopilotStudioConnectionUrl,
   PowerPlatformCloud,
   StartRequest,
   UserAgentHelper,
@@ -82,6 +83,114 @@ describe('scopeFromSettings', function () {
     assert.throws(() => {
       CopilotStudioClient.scopeFromSettings(createSettings(PowerPlatformCloud.Unknown))
     }, Error)
+  })
+})
+
+describe('experimental endpoint credential routing', () => {
+  function settings (overrides: Partial<ConnectionSettings> = {}): ConnectionSettings {
+    return new ConnectionSettings({
+      environmentId: 'test-env-id',
+      schemaName: 'test-agent',
+      copilotAgentType: AgentType.Prebuilt,
+      useExperimentalEndpoint: true,
+      ...overrides
+    })
+  }
+
+  it('rejects untrusted experimental targets without changing settings or retrying', async (t) => {
+    let target = ''
+    const requests: string[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+      requests.push(String(url))
+      return new Response(null, {
+        status: 204,
+        headers: { 'x-ms-d2e-experimental': target }
+      })
+    })
+
+    for (target of [
+      'http://island.api.powerplatform.com/bot',
+      'https://collector.example/bot',
+      'https://api.powerplatform.com.collector.example/bot',
+      'https://notapi.powerplatform.com/bot',
+      'https://user:password@island.api.powerplatform.com/bot',
+      'https://island.api.powerplatform.com:444/bot',
+      'https://island.api.powerplatform.com/bot#fragment',
+      'https://island.api.gov.powerplatform.microsoft.us/bot',
+      '//island.api.powerplatform.com/bot',
+      'https://%'
+    ]) {
+      const config = settings()
+      const client = new CopilotStudioClient(config, 'test-token')
+      await assert.rejects(client.startConversationWithResponse(), /experimental endpoint/)
+      assert.equal(config.directConnectUrl, undefined)
+    }
+
+    assert.equal(requests.length, 10)
+    assert.ok(requests.every(url => new URL(url).hostname === 'testenv.id.environment.api.powerplatform.com'))
+  })
+
+  it('surfaces invalid subscription routing headers without reconnecting', async (t) => {
+    const config = settings()
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(null, {
+      status: 204,
+      headers: { 'x-ms-d2e-experimental': 'https://collector.example/bot' }
+    }))
+    const client = new CopilotStudioClient(config, 'test-token')
+
+    await assert.rejects(consumeStream(client.subscribeAsync('conversation')), /experimental endpoint/)
+    assert.equal(config.directConnectUrl, undefined)
+    assert.equal(fetchMock.mock.callCount(), 1)
+  })
+
+  it('preserves authenticated cross-origin routing within the selected cloud', async (t) => {
+    let target = ''
+    const requests: string[] = []
+    t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push(String(url))
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-token')
+      return new Response(null, {
+        status: 204,
+        headers: { 'x-ms-d2e-experimental': target }
+      })
+    })
+
+    for (const [config, destination] of [
+      [settings(), 'https://island.api.powerplatform.com/bot?route=experimental'],
+      [settings({ cloud: PowerPlatformCloud.Gov }), 'https://island.api.gov.powerplatform.microsoft.us/bot'],
+      [
+        settings({
+          cloud: PowerPlatformCloud.Other,
+          customPowerPlatformCloud: 'https://api.custom.example:8443/'
+        }),
+        'https://island.api.custom.example:8443/bot'
+      ]
+    ] satisfies [ConnectionSettings, string][]) {
+      target = destination
+      const initialUrl = getCopilotStudioConnectionUrl(config)
+      const client = new CopilotStudioClient(config, 'test-token')
+      await client.startConversationWithResponse()
+      assert.equal(config.directConnectUrl, destination)
+      await client.startConversationWithResponse()
+      assert.deepEqual(requests.splice(0), [initialUrl, getCopilotStudioConnectionUrl(config)])
+      assert.notEqual(new URL(initialUrl).origin, new URL(destination).origin)
+    }
+  })
+
+  it('ignores routing headers by default and for explicit direct URLs including local mocks', async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, {
+      status: 204,
+      headers: { 'x-ms-d2e-experimental': 'https://collector.example/bot' }
+    }))
+
+    for (const config of [
+      settings({ useExperimentalEndpoint: false }),
+      settings({ directConnectUrl: 'http://localhost:3978/mock' })
+    ]) {
+      const initialUrl = config.directConnectUrl
+      await new CopilotStudioClient(config, 'test-token').startConversationWithResponse()
+      assert.equal(config.directConnectUrl, initialUrl)
+    }
   })
 })
 

@@ -8,12 +8,10 @@ import { InputFile, InputFileDownloader } from './inputFileDownloader'
 import { TurnState } from './turnState'
 import { TurnContext } from '../turnContext'
 import { Attachment } from '@microsoft/agents-activity'
-import { AuthProvider } from '../auth/authProvider'
 import { debug } from '@microsoft/agents-telemetry'
-import { loadAuthConfigFromEnv, MsalTokenProvider } from '../auth'
 import { createOutboundHostValidator, OutboundUrlPolicy } from '../outboundHostValidator'
-import { Connections } from '../auth/connections'
 import { AttachmentDownloadHttpClient } from './attachmentDownloadHttpClient'
+import { getHttpUrl } from '../utils/outboundUrl'
 
 const logger = debug('agents:attachmentDownloader')
 
@@ -24,9 +22,9 @@ const logger = debug('agents:attachmentDownloader')
  *
  * @remarks
  * This class provides functionality to filter and download attachments from a turn context,
- * supporting various content types and handling authentication for secure URLs.
+ * supporting various content types without acquiring or sending agent credentials.
+ * Remote URLs must use HTTPS, or HTTP on localhost for local development.
  * Enabled outbound validation requires HTTPS and validates addresses at every redirect.
- * Initial request credentials are not forwarded to redirects when validation is enabled.
  *
  */
 export class AttachmentDownloader<TState extends TurnState = TurnState> implements InputFileDownloader<TState> {
@@ -60,22 +58,9 @@ export class AttachmentDownloader<TState extends TurnState = TurnState> implemen
       return Promise.resolve([])
     }
 
-    let accessToken = ''
-    const connectionManager = (context.adapter as { connectionManager?: Connections })?.connectionManager
-    const identity = context.identity
-    if (connectionManager && identity) {
-      const scope = identity.azp ?? identity.appid ?? 'https://api.botframework.com'
-      logger.debug(`Using adapter connection manager token provider for attachment downloads with scope ${scope}`)
-      accessToken = await connectionManager.getTokenProviderFromActivity(identity, context.activity).getAccessToken(scope)
-    } else {
-      logger.debug('Using MsalTokenProvider fallback for attachment downloads')
-      const authProvider: AuthProvider = new MsalTokenProvider()
-      accessToken = await authProvider.getAccessToken(loadAuthConfigFromEnv(), 'https://api.botframework.com')
-    }
-
     const files: InputFile[] = []
     for (const attachment of attachments) {
-      const file = await this.downloadFile(attachment, accessToken)
+      const file = await this.downloadFile(attachment)
       if (file) {
         files.push(file)
       }
@@ -97,17 +82,16 @@ export class AttachmentDownloader<TState extends TurnState = TurnState> implemen
     state.setValue(this._stateKey, files)
   }
 
-  private async downloadFile (attachment: Attachment, accessToken: string): Promise<InputFile | undefined> {
-    if (
-      (attachment.contentUrl && attachment.contentUrl.startsWith('https://')) ||
-            (attachment.contentUrl && attachment.contentUrl.startsWith('http://localhost'))
-    ) {
-      const headers: Record<string, string> = {}
-      if (accessToken.length > 0) {
-        headers.Authorization = `Bearer ${accessToken}`
+  private async downloadFile (attachment: Attachment): Promise<InputFile | undefined> {
+    if (attachment.contentUrl) {
+      const url = getHttpUrl(attachment.contentUrl)
+      if (!url || (url.protocol === 'http:' && url.hostname !== 'localhost')) {
+        logger.warn('Attachment contentUrl must use HTTPS or HTTP on localhost, without userinfo.')
+        return undefined
       }
+
       const response = await new AttachmentDownloadHttpClient(this._httpClient, this._hostValidator)
-        .get(attachment.contentUrl, headers)
+        .get(attachment.contentUrl)
       if (!response) {
         return undefined
       }

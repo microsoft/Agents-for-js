@@ -137,5 +137,15 @@ export const Errors: { [key: string]: AgentErrorDefinition } = {
   FailedToFetchBlobUrl: {
     code: -140043,
     description: 'Failed to fetch blob URL: {status} {statusText}'
+  },
+
+  InvalidEnvironmentId: {
+    code: -140044,
+    description: 'environmentId must contain only ASCII letters, digits, and hyphens and include at least one letter or digit.'
+  },
+
+  InvalidExperimentalEndpoint: {
+    code: -140045,
+    description: 'The experimental endpoint must be an HTTPS URL in the configured Power Platform API host namespace, using the configured port and no credentials or fragment.'
   }
 }
