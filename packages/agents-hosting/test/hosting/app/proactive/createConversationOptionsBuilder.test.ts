@@ -9,6 +9,26 @@ import {
 import { AzureBotScope } from '../../../../src/app/proactive/createConversationOptions'
 
 describe('CreateConversationOptionsBuilder', () => {
+  describe('default service URL synthesis', () => {
+    for (const channelId of ['attacker.invalid/', 'attacker.invalid?', 'attacker.invalid#']) {
+      it(`rejects injected channel ${JSON.stringify(channelId)} before creating options`, () => {
+        assert.throws(
+          () => CreateConversationOptionsBuilder.create('client-id', channelId),
+          /single ASCII DNS label/
+        )
+      })
+    }
+
+    it('preserves an explicit service URL for a custom channel', () => {
+      const options = CreateConversationOptionsBuilder
+        .create('client-id', 'custom_channel', 'https://custom.example.invalid/')
+        .withUser('user-1')
+        .build()
+
+      assert.equal(options.serviceUrl, 'https://custom.example.invalid/')
+    })
+  })
+
   describe('build()', () => {
     it('throws if withUser() was never called (no members)', () => {
       assert.throws(

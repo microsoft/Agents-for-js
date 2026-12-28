@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 import type { ChannelAccount, ConversationReference } from '@microsoft/agents-activity'
-import { Channels, RoleTypes } from '@microsoft/agents-activity'
+import { Channels, ExceptionHelper, RoleTypes } from '@microsoft/agents-activity'
 import { debug } from '@microsoft/agents-telemetry'
+import { Errors } from '../../errorHelper'
 
 const logger = debug('agents:conversation-reference-builder')
 
@@ -74,6 +75,11 @@ export class ConversationReferenceBuilder {
     if (!channelId) {
       return ''
     }
+    const match = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.exec(channelId)
+    if (match?.[0] !== channelId) {
+      throw ExceptionHelper.generateException(Error, Errors.ProactiveChannelIdInvalid)
+    }
+
     if (channelId === Channels.Msteams) {
       return TeamsServiceEndpoints.publicGlobal
     }

@@ -29,6 +29,44 @@ describe('TeamsServiceEndpoints', () => {
 
 describe('ConversationReferenceBuilder', () => {
   describe('serviceUrlForChannel()', () => {
+    for (const channelId of [
+      'attacker.invalid/',
+      'attacker.invalid?',
+      'attacker.invalid#',
+      '127.0.0.1?',
+      'user@attacker.invalid/',
+      'attacker.invalid\\',
+      'example%2finvalid',
+      'example.invalid',
+      'webchat\n',
+      'webchat\r\n',
+      'web chat',
+      'webchat\u0000',
+      'webchat\u3002',
+      '\u00e9xample',
+      '-webchat',
+      'webchat-',
+      'web_chat',
+      'a'.repeat(64)
+    ]) {
+      it(`rejects invalid channel ${JSON.stringify(channelId)} before URL synthesis`, () => {
+        assert.throws(
+          () => ConversationReferenceBuilder.serviceUrlForChannel(channelId),
+          /single ASCII DNS label/
+        )
+      })
+    }
+
+    for (const [channelId, expectedUrl] of [
+      ['Custom-123', 'https://Custom-123.botframework.com/'],
+      ['a', 'https://a.botframework.com/'],
+      ['a'.repeat(63), 'https://' + 'a'.repeat(63) + '.botframework.com/']
+    ]) {
+      it(`preserves valid DNS label ${channelId}`, () => {
+        assert.equal(ConversationReferenceBuilder.serviceUrlForChannel(channelId), expectedUrl)
+      })
+    }
+
     it('returns the public global Teams URL for msteams', () => {
       assert.equal(
         ConversationReferenceBuilder.serviceUrlForChannel('msteams'),
@@ -196,6 +234,23 @@ describe('ConversationReferenceBuilder', () => {
   })
 
   describe('build()', () => {
+    for (const channelId of ['attacker.invalid/', 'attacker.invalid?', 'attacker.invalid#']) {
+      it(`rejects injected channel ${JSON.stringify(channelId)} without an explicit service URL`, () => {
+        assert.throws(
+          () => ConversationReferenceBuilder.create('client-id', channelId).build(),
+          /single ASCII DNS label/
+        )
+      })
+    }
+
+    it('preserves an explicit service URL for a custom channel', () => {
+      const ref = ConversationReferenceBuilder
+        .create('client-id', 'custom_channel', 'https://custom.example.invalid/')
+        .build()
+
+      assert.equal(ref.serviceUrl, 'https://custom.example.invalid/')
+    })
+
     it('fills in serviceUrl from channel default when not explicitly set', () => {
       const ref = ConversationReferenceBuilder.create('client-id', 'msteams').build()
       assert.equal(ref.serviceUrl, TeamsServiceEndpoints.publicGlobal)
