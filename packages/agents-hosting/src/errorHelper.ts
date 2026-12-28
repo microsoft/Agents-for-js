@@ -896,7 +896,7 @@ export const Errors: { [key: string]: AgentErrorDefinition } = {
   },
 
   // ============================================================================
-  // Proactive Messaging Errors (-120740 to -120753)
+  // Proactive Messaging Errors (-120740 to -120754)
   // ============================================================================
 
   /**
@@ -1010,6 +1010,14 @@ export const Errors: { [key: string]: AgentErrorDefinition } = {
   CreateConversationBuilderChannelActivityRequired: {
     code: -120753,
     description: 'CreateConversationOptionsBuilder: Teams channel conversations require an initial activity. Call withActivity() before build().'
+  },
+
+  /**
+   * Error thrown when a channel cannot safely be used to derive a default service URL.
+   */
+  ProactiveChannelIdInvalid: {
+    code: -120754,
+    description: 'The channel must be a single ASCII DNS label to derive a service URL.'
   },
 
   // ============================================================================
