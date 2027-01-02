@@ -297,6 +297,11 @@ app.post('/api/messages', async (req: Request, res: Response) => {
 
 ```
 
+By default, `authorizeJWT` includes an error description in 401 responses.
+To return `{"jwt-auth-error":"Unauthorized"}` for every 401 from this
+middleware, use `authorizeJWT(authConfig, { hideErrorDetails: true })`.
+This option leaves token validation and server-side logging unchanged.
+
 ## Inbound token issuer validation
 
 Inbound JWT signature, audience, lifetime, and tenant-claim consistency checks

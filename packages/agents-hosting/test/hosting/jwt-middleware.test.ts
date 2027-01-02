@@ -134,6 +134,42 @@ describe('authorizeJWT', () => {
     assert(nextStub.notCalled)
   })
 
+  it('keeps the default response when used as a unary callback', async () => {
+    const handlers = [config, config].map(authorizeJWT)
+    await handlers[1](req, res as Response, next)
+
+    assert.equal(authorizeJWT.length, 1)
+    assert((res.status as sinon.SinonStub).calledOnceWith(401))
+    const sendStub = res.send as sinon.SinonStub
+    assert(sendStub.calledOnceWith({ 'jwt-auth-error': 'authorization header not found' }))
+  })
+
+  it('hides verification error details when requested', async () => {
+    req.headers.authorization = 'Bearer test-token'
+    const error = Object.assign(new Error('internal message'), { description: 'internal description' })
+    sinon.stub(jwt, 'decode').throws(error)
+
+    await authorizeJWT(config, { hideErrorDetails: true })(req, res as Response, next)
+
+    assert((res.status as sinon.SinonStub).calledOnceWith(401))
+    assert((res.send as sinon.SinonStub).calledOnceWith({ 'jwt-auth-error': 'Unauthorized' }))
+    const nextStub = next as sinon.SinonStub
+    assert(nextStub.notCalled)
+  })
+
+  for (const authorization of [undefined, 'Basic test']) {
+    it(`hides details for a ${authorization ? 'malformed' : 'missing'} header when requested`, async () => {
+      req.headers.authorization = authorization
+
+      await authorizeJWT(config, { hideErrorDetails: true })(req, res as Response, next)
+
+      assert((res.status as sinon.SinonStub).calledOnceWith(401))
+      assert((res.send as sinon.SinonStub).calledOnceWith({ 'jwt-auth-error': 'Unauthorized' }))
+      const nextStub = next as sinon.SinonStub
+      assert(nextStub.notCalled)
+    })
+  }
+
   it('rejects an invalid Bot Framework signature even with a caller policy', async () => {
     config.tokenValidation = { allowedCallers: ['trusted-app'] }
     const token = 'eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJjbGllbnQtaWQiLCJpc3MiOiJodHRwczovL2FwaS5ib3RmcmFtZXdvcmsuY29tIn0.signature'

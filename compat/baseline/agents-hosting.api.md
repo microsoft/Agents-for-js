@@ -439,7 +439,15 @@ export interface AuthorizationHandlerTokenOptions {
 export type AuthorizationOptions = Record<string, (AzureBotAuthorizationOptions & AzureBotAuthorizationOptionsLegacy) | AgenticAuthorizationOptions>;
 
 // @public
-export const authorizeJWT: (authConfig: AuthConfiguration) => (req: Request_2, res: WebResponse, next: NextFunction) => Promise<void>;
+export function authorizeJWT(authConfig: AuthConfiguration): (req: Request_2, res: WebResponse, next: NextFunction) => Promise<void>;
+
+// @public
+export function authorizeJWT(authConfig: AuthConfiguration, options?: AuthorizeJWTOptions): (req: Request_2, res: WebResponse, next: NextFunction) => Promise<void>;
+
+// @public
+export interface AuthorizeJWTOptions {
+    hideErrorDetails?: boolean;
+}
 
 // @public
 export interface AuthProvider {
