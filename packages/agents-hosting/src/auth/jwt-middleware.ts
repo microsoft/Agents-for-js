@@ -563,12 +563,23 @@ function extractBearerToken (authorization: string | string[] | undefined): stri
   return undefined
 }
 
+/** Response options for {@link authorizeJWT}. */
+export interface AuthorizeJWTOptions {
+  /** Use "Unauthorized" for all 401 responses. Defaults to false. */
+  hideErrorDetails?: boolean
+}
+
+/** Creates JWT middleware using the default response details. */
+export function authorizeJWT (authConfig: AuthConfiguration): (req: Request, res: WebResponse, next: NextFunction) => Promise<void>
 /**
  * Middleware to authorize JWT tokens.
  * @param authConfig The authentication configuration.
- * @returns An Express middleware function.
+ * @param options Controls the error details returned to the caller.
+ * @returns A JWT authorization middleware function.
  */
-export const authorizeJWT = (authConfig: AuthConfiguration) => {
+export function authorizeJWT (authConfig: AuthConfiguration, options?: AuthorizeJWTOptions): (req: Request, res: WebResponse, next: NextFunction) => Promise<void>
+export function authorizeJWT (authConfig: AuthConfiguration, options: AuthorizeJWTOptions = {}) {
+  const genericMessage = options?.hideErrorDetails ? 'Unauthorized' : undefined
   const ids = runtimeAllowedCallers(authConfig.tokenValidation)
   const allowedCallers = ids?.length && !ids.includes('*')
     ? new Set(ids.map(id => id.toLowerCase()))
@@ -597,12 +608,8 @@ export const authorizeJWT = (authConfig: AuthConfiguration) => {
         } catch (err: Error | any) {
           failed = true
           logger.error(err)
-          // Emit only the human-readable description rather than the
-          // ExceptionHelper-formatted "[code] - description - helplink" string,
-          // so the wire format does not leak internal error codes or help links.
-          // Fall back to a stable string so a thrown non-Error (no description/
-          // message) never serializes to an empty `{}` and drops the detail.
-          const wireMessage: string = err?.description ?? err?.message ?? 'unauthorized'
+          // When returning details, prefer the description without internal codes or help links.
+          const wireMessage: string = genericMessage ?? err?.description ?? err?.message ?? 'unauthorized'
           res.status(401).send({ 'jwt-auth-error': wireMessage })
         }
       } else if (hasAuthorizationHeader(req.headers.authorization)) {
@@ -611,7 +618,7 @@ export const authorizeJWT = (authConfig: AuthConfiguration) => {
         // 401 rather than letting malformed input throw before authorization.
         failed = true
         logger.warn('malformed authorization header')
-        res.status(401).send({ 'jwt-auth-error': 'invalid authorization header' })
+        res.status(401).send({ 'jwt-auth-error': genericMessage ?? 'invalid authorization header' })
       } else {
         if (!allowedCallers && !authConfig.clientId && process.env.NODE_ENV !== 'production') {
           logger.info('using anonymous auth')
@@ -619,7 +626,7 @@ export const authorizeJWT = (authConfig: AuthConfiguration) => {
         } else {
           failed = true
           logger.error('authorization header not found')
-          res.status(401).send({ 'jwt-auth-error': 'authorization header not found' })
+          res.status(401).send({ 'jwt-auth-error': genericMessage ?? 'authorization header not found' })
         }
       }
     }
